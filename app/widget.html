@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://js.zohostatic.com/creator/widgets/version/2.0/widgetsdk-min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/index.css">
+</head>
+<body>
+  <main class="card">
+    <header class="bar top">
+      <div>
+        <h1>IFZA Invoice Reconciliation</h1>
+      </div>
+      <div class="row">
+        <button class="btn report-button" id="addInvoiceBtn">Add invoice</button>
+        <button class="btn report-button" id="reportBtn">Generate report</button>
+      </div>
+    </header>
+
+    <section class="stats" id="stats"></section>
+
+    <section class="bar controls">
+  <input id="search" type="search" placeholder="Search company or invoice number" aria-label="Search">
+
+  <label class="field" for="period">Period
+    <select id="period">
+      <option value="all">All dates</option>
+      <option value="this">This week</option>
+      <option value="last">Last week</option>
+      <option value="30">Last 30 days</option>
+      <option value="custom">Custom range…</option>
+    </select>
+  </label>
+
+  <span class="custom-range" id="customRange" hidden>
+    <input type="date" id="dateFrom" aria-label="From date">
+    to
+    <input type="date" id="dateTo" aria-label="To date">
+  </span>
+
+  <div class="field">
+    <span>Show</span>
+    <div class="tabs" id="tabs" role="group" aria-label="Show invoices"></div>
+  </div>
+</section>
+
+    <section class="pushbar" id="pushbar"></section>
+
+    <div class="list" id="list">
+      <p class="empty">Loading invoices…</p>
+    </div>
+  </main>
+
+  <dialog id="matchDlg" class="drawer">
+    <header>
+      <h2>Match product</h2>
+      <button class="btn" data-close>Close</button>
+    </header>
+
+    <p id="matchLine" class="context"></p>
+
+    <input
+      id="productSearch"
+      type="search"
+      placeholder="Search TLZ product or invoice number"
+      aria-label="Search TLZ products"
+    >
+
+    <button class="btn" id="removeMatch" type="button" hidden>
+      Remove match
+    </button>
+
+    <p>Showing TLZ products for this account only.</p>
+    <div id="options"></div>
+  </dialog>
+
+  <dialog id="reportDlg">
+    <header>
+      <h2>Generate weekly report</h2>
+      <button class="btn" data-close>Close</button>
+    </header>
+
+    <div class="range-filter">
+      <label for="reportFrom">From <input type="date" id="reportFrom"></label>
+      <label for="reportTo">To <input type="date" id="reportTo"></label>
+    </div>
+
+    <p id="reportSummary" class="context"></p>
+    <button class="btn primary" id="confirmReport">Generate report</button>
+  </dialog>
+
+  <dialog id="billDlg">
+    <header>
+      <h2>Review bills to create</h2>
+      <button class="btn" data-close>Cancel</button>
+    </header>
+
+    <div id="billSummary"></div>
+    <button class="btn primary" id="confirmBill"></button>
+  </dialog>
+
+  <dialog id="uploadDlg">
+  <header><h2>Add invoice</h2><button class="btn" data-close>Close</button></header>
+  <p>Upload the IFZA invoice. The system reads it and adds it to the list.</p>
+  <input type="file" id="invoiceFile" accept=".pdf,image/*" aria-label="Invoice file">
+  <p id="uploadStatus" class="context" role="status"></p>
+  <button class="btn primary" id="confirmUpload">Upload invoice</button>
+</dialog>
+
+  <dialog id="deleteDlg">
+    <header><h2>Delete invoice</h2><button class="btn" data-close>Cancel</button></header>
+    <p id="deleteText" class="context"></p>
+    <button class="btn danger" id="confirmDelete">Delete this invoice</button>
+  </dialog>
+  <dialog id="statusDlg" class="status">
+    <div id="statusIcon" class="sicon busy"></div>
+    <h2 id="statusTitle"></h2>
+    <p id="statusText" role="status"></p>
+    <div class="meter" id="statusMeter" hidden><i></i></div>
+    <ol class="steps" id="statusSteps"></ol>
+    <button class="btn primary" id="statusClose" hidden>Done</button>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

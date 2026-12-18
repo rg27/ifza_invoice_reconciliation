@@ -1,0 +1,926 @@
+const CONFIG = {
+  workspace: "tradelicensezone",
+  api: "Get_IFZA_Invoices",
+  publicKey: "",
+  tlzApi: "get_tlz_products",
+  tlzPublicKey: "",
+  saveApi: "save_ifza_match",
+  crm: "https://crm.zoho.com/crm/org682300086/tab/Accounts/",
+  processApi: "process_ifza_invoice",
+  deleteApi: "delete_ifza_invoice",
+  form: "IFZA_Invoices",
+  report: "IFZA_Invoices_Report",
+  field: "Invoice_Attachment",
+  reportApi: "generate_IFZA_Pilot_Findings_For_Week1"
+};
+
+/* ---- Connect your functions here ------------------------------------- */
+async function fetchTlzProducts(controlNo) {
+  const cfg = {
+    api_name: CONFIG.tlzApi,
+    workspace_name: CONFIG.workspace,
+    http_method: "GET",
+    query_params: "control_no=" + encodeURIComponent(controlNo)
+  };
+
+  if (CONFIG.tlzPublicKey) cfg.public_key = CONFIG.tlzPublicKey;
+  return netRows(parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg)));
+}
+
+// One option per product and TLZ invoice; fully reversed entries are hidden.
+function netRows(rows) {
+  const groups = new Map();
+
+  rows.forEach(r => {
+    const key = `${r.product}|${r.invoice_no}`;
+    const g = groups.get(key) || { ...r, accrued_cost: 0, count: 0 };
+    g.accrued_cost += Number(String(r.accrued_cost).replace(/,/g, "")) || 0;
+    g.count++;
+    groups.set(key, g);
+  });
+
+  return [...groups.values()].filter(
+    g => g.count === 1 || Math.abs(g.accrued_cost) >= 0.005
+  );
+}
+
+function call(api_name, http_method, extra) {
+  return ZOHO.CREATOR.DATA.invokeCustomApi({
+    api_name,
+    workspace_name: CONFIG.workspace,
+    http_method,
+    ...extra
+  });
+}
+
+// Returns "" when saved, otherwise the reason it failed.
+// The save API must accept empty product and invoice values to remove a match.
+async function saveMatch(invoiceId, lineIndex, product) {
+  const invoice = invoices.find(r => r.id === invoiceId);
+  const line = invoice?.products?.[lineIndex];
+
+  if (!line?.id) {
+    return "get_ifza_invoices isn’t returning the line ID. Update that function, then refresh.";
+  }
+
+  try {
+    const res = await call(CONFIG.saveApi, "POST", {
+      payload: {
+        invoice_id: invoiceId,
+        line_id: line.id,
+        product: product.product,
+        tlz_invoice: product.invoice_no
+      }
+    });
+
+    const text = typeof res === "string" ? res : JSON.stringify(res);
+    return /status\W+saved/i.test(text) ? "" : text;
+  } catch (e) {
+    console.error(e);
+    return e.message || e.description || e.responseText || JSON.stringify(e);
+  }
+}
+
+async function invoiceAction(api, id, done) {
+  try {
+    const res = await call(api, "POST", { payload: { invoice_id: id } });
+    const text = typeof res === "string" ? res : JSON.stringify(res);
+    return new RegExp(`status\\W+${done}`).test(text) ? "" : text;
+  } catch (e) {
+    console.error(e);
+    return e.message || e.description || e.responseText || JSON.stringify(e);
+  }
+}
+
+async function addInvoice(file) {
+  const created = await ZOHO.CREATOR.DATA.addRecords({
+    form_name: CONFIG.form,
+    payload: { data: { Company_Name: "Processing…" } }
+  });
+  const id = created?.data?.ID || created?.data?.[0]?.data?.ID;
+  if (!id) throw new Error("The record wasn’t created. " + JSON.stringify(created));
+  await ZOHO.CREATOR.FILE.uploadFile({ report_name: CONFIG.report, id, field_name: CONFIG.field, file });
+  return id;
+}
+
+async function generateReport(from, to) {
+  const res = await call(CONFIG.reportApi, "POST", {
+    payload: {
+      week_monday_text: from,
+      week_friday_text: to
+    }
+  });
+
+  let body = res;
+
+  if (typeof body === "string") {
+    body = JSON.parse(body);
+  }
+
+  // Unwrap a Creator API response that returns the function result under "result".
+  if (body?.result != null) {
+    body = typeof body.result === "string"
+      ? JSON.parse(body.result)
+      : body.result;
+  }
+
+  if (body?.status !== "success") {
+    throw new Error(body?.message || "The report could not be generated.");
+  }
+
+  return body;
+}
+
+// Return the ids that Zoho Books accepted. Nothing is sent until this is wired in.
+async function pushBills(ids) {
+  return [];
+}
+
+/* ---- State and helpers ------------------------------------------------ */
+const $ = id => document.getElementById(id);
+let invoices = [], catalogue = [], filter = "all", target = null;
+const openRows = new Set();
+const selected = new Set();
+let visibleReady = [];
+
+const esc = v =>
+  String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+const money = v =>
+  "AED " + Number(v || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+
+const isOpen = p => !p.tlz_product || !p.tlz_invoice_number;
+const openCount = r => (r.products || []).filter(isOpen).length;
+
+const iso = d =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+const toDate = v => new Date(String(v).slice(0, 10) + "T00:00:00");
+
+const nice = v =>
+  isNaN(toDate(v))
+    ? (v || "—")
+    : toDate(v).toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric"
+      });
+
+const between = (from, to) =>
+  invoices.filter(r => {
+    const d = String(r.invoice_date || "").slice(0, 10);
+    return (!from || d >= from) && (!to || d <= to);
+  });
+const inRange = () => between($("dateFrom").value, $("dateTo").value);
+
+// Monday to Friday. offset 0 = this week, 1 = last week.
+function weekDates(offset) {
+  const monday = new Date();
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7 * offset);
+  const friday = new Date(monday);
+  friday.setDate(monday.getDate() + 4);
+  return [iso(monday), iso(friday)];
+}
+
+function rangeLabel() {
+  const from = $("dateFrom").value, to = $("dateTo").value;
+  if (from && to) return `${nice(from)} to ${nice(to)}`;
+  if (from) return `From ${nice(from)}`;
+  if (to) return `Up to ${nice(to)}`;
+  return "All dates";
+}
+
+/* ---- Checks ------------------------------------------------------------ */
+const tlzRows = new Map();
+const isDup = r => invoices.filter(x => x.invoice_no === r.invoice_no).length > 1;
+
+async function ensureTlz(r) {
+  const key = r.account_control_no;
+  if (!key || tlzRows.has(key)) return;
+
+  try {
+    tlzRows.set(key, await fetchTlzProducts(key));
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// Billed (all lines sharing a TLZ row) minus accrued. Null when it can't be checked.
+function amountCheck(r, p) {
+  const rows = tlzRows.get(r.account_control_no);
+
+  if (!rows || isOpen(p) || p.tlz_product.includes("Letters & NOC")) {
+    return null;
+  }
+
+  const row = rows.find(
+    x => x.product === p.tlz_product && x.invoice_no === p.tlz_invoice_number
+  );
+
+  if (!row) {
+    return { bad: true, text: "Not found in this account’s TLZ rows" };
+  }
+
+  const billed = r.products
+    .filter(
+      x =>
+        x.tlz_product === p.tlz_product &&
+        x.tlz_invoice_number === p.tlz_invoice_number
+    )
+    .reduce((t, x) => t + Number(x.amount || 0), 0);
+
+  const accrued = Math.abs(
+    Number(String(row.accrued_cost).replace(/,/g, ""))
+  );
+  const diff = billed - accrued;
+
+  return Math.abs(diff) < 0.01
+    ? {
+        text: `Reconciled: IFZA billed ${money(billed)} matches TLZ net accrued ${money(accrued)}.`
+      }
+    : {
+        bad: true,
+        text: `Variance: IFZA billed ${money(billed)} vs TLZ net accrued ${money(accrued)} (${money(Math.abs(diff))} ${diff > 0 ? "over" : "under"}).`
+      };
+}
+
+function notes(r, p) {
+  const check = amountCheck(r, p);
+
+  return (check
+    ? `<small class="${check.bad ? "warn" : ""}">${check.bad ? "⚠" : "✓"} ${esc(check.text)}</small>`
+    : "") +
+    (p.matched_by
+      ? `<small>Changed by ${esc(p.matched_by)}, ${esc(p.matched_on)}</small>`
+      : "");
+}
+
+async function exportExceptions() {
+  const weekRows = inRange();
+  const out = [["Company", "IFZA invoice", "Line", "Amount", "Issue"]];
+
+  try {
+    stat.show("busy", "Preparing export", "Comparing invoices with TLZ accruals. Please wait.", { progress: 0 });
+
+    for (const [n, r] of weekRows.entries()) {
+      await ensureTlz(r);
+      stat.show("busy", "Preparing export", `Checking invoice ${n + 1} of ${weekRows.length}`,
+        { progress: Math.round(((n + 1) / weekRows.length) * 100) });
+
+      if (isDup(r)) out.push([r.company_name, r.invoice_no, "", r.invoice_amount, "Duplicate invoice number"]);
+
+      (r.products || []).forEach(p => {
+        const check = amountCheck(r, p);
+        const issue = [isOpen(p) && "Needs matching", check?.bad && check.text].filter(Boolean).join("; ");
+        if (issue) out.push([r.company_name, r.invoice_no, p.item_description, p.amount, issue]);
+      });
+    }
+
+    if (out.length === 1) {
+      stat.show("ok", "Nothing to export", "No exceptions were found for this selection.");
+      return;
+    }
+
+    const cell = v => `"${String(v ?? "").replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(
+      ["\ufeff" + out.map(row => row.map(cell).join(",")).join("\n")], { type: "text/csv" }));
+    link.download = "ifza-exceptions.csv";
+    link.click();
+
+    stat.show("ok", "Export ready", `${out.length - 1} exceptions were saved to ifza-exceptions.csv.`);
+  } catch (e) {
+    console.error(e);
+    stat.show("fail", "Export failed", e.message || "Please try again.");
+  }
+}
+
+/* ---- Zoho Books bills (one bill per invoice) --------------------------- */
+const isPushed = r => Boolean(r.books_bill_id);
+const isReady = r =>
+  !isPushed(r) && !isDup(r) && (r.products || []).length > 0 && !openCount(r);
+const pickHint = r =>
+  isPushed(r) ? "Bill already created"
+  : isDup(r) ? "Duplicate invoice number"
+  : openCount(r) ? "Match all lines first"
+  : "Select to create a bill";
+const total = rows =>
+  rows.reduce((t, r) => t + Number(r.invoice_amount || 0), 0);
+
+let billQueue = [];
+
+function openBills(key) {
+  const rows = key === "selected"
+    ? invoices.filter(r => selected.has(r.id))
+    : invoices.filter(r => r.id === key);
+
+  billQueue = rows.filter(isReady);
+  const skipped = rows.filter(r => !isPushed(r) && !isReady(r)).length;
+  const scope = key === "selected"
+    ? `Date range: ${rangeLabel()}`
+    : `Invoice date: ${nice(rows[0]?.invoice_date)}`;
+
+  $("billSummary").innerHTML = `
+    <p class="context">${esc(scope)}</p>
+    <ul class="billlist">${billQueue.map(r => `
+      <li>
+        <span>${esc(r.company_name)}<small>${esc(r.invoice_no)}</small></span>
+        <b>${money(r.invoice_amount)}</b>
+      </li>`).join("")}</ul>
+    <p><b>${billQueue.length} ${billQueue.length === 1 ? "bill" : "bills"}</b> · <b>${money(total(billQueue))}</b></p>
+    <p>${billQueue.length} invoice(s) ready to be recorded in Zoho Books.</p>
+    ${skipped
+      ? `<p class="context">${skipped} invoice(s) excluded because they need matching or have a duplicate invoice number.</p>`
+      : ""}
+  `;
+
+  const doubtful = billQueue.filter(r =>
+    r.products.some(p => amountCheck(r, p)?.bad)
+  ).length;
+
+  if (doubtful) {
+    $("billSummary").innerHTML +=
+      `<p class="warn">${doubtful} invoice(s) have reconciliation warnings. Review them before creating bills.</p>`;
+  }
+
+  $("confirmBill").textContent =
+    `Create ${billQueue.length} ${billQueue.length === 1 ? "bill" : "bills"}`;
+  $("confirmBill").disabled = billQueue.length === 0;
+  $("billDlg").showModal();
+}
+
+function toast(msg) {
+  $("toast").textContent = msg;
+  $("toast").hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => $("toast").hidden = true, 3500);
+}
+
+const stat = {
+  busy: false,
+  show(state, title, text = "", o = {}) {
+    $("statusIcon").className = "sicon " + state;
+    $("statusIcon").textContent = state === "ok" ? "✓" : state === "fail" ? "!" : "";
+    $("statusTitle").textContent = title;
+    $("statusText").textContent = text;
+    $("statusSteps").innerHTML = (o.steps || [])
+      .map((s, i) => `<li class="${i < o.at ? "done" : i === o.at ? "active" : ""}">${s}</li>`).join("");
+    $("statusMeter").hidden = o.progress == null;
+    $("statusMeter").firstElementChild.style.width = (o.progress || 0) + "%";
+    $("statusClose").hidden = state === "busy";
+    this.busy = state === "busy";
+    if (!$("statusDlg").open) $("statusDlg").showModal();
+  }
+};
+$("statusClose").onclick = () => $("statusDlg").close();
+$("statusDlg").oncancel = e => { if (stat.busy) e.preventDefault(); };
+
+// The function returns dates without quotes, which is not valid JSON.
+function parse(res) {
+  if (typeof res === "string") {
+    res = JSON.parse(
+      res.replace(
+        /("invoice_(?:due_)?date"\s*:\s*)(?!null)([^",}\s][^,}]*)/g,
+        '$1"$2"'
+      )
+    );
+  }
+
+  if (res?.error) throw new Error(res.error);
+  if (res?.records) return res.records;
+  if (res?.result) return parse(res.result);
+
+  throw new Error("The response has no records.");
+}
+
+async function load() {
+  try {
+    const cfg = {
+      api_name: CONFIG.api,
+      workspace_name: CONFIG.workspace,
+      http_method: "GET"
+    };
+
+    if (CONFIG.publicKey) cfg.public_key = CONFIG.publicKey;
+
+    invoices = parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg));
+    invoices.sort((a, b) =>
+      String(b.invoice_date).localeCompare(String(a.invoice_date))
+    );
+
+    render();
+  } catch (e) {
+    console.error(e);
+    $("list").innerHTML =
+      `<p class="empty">Couldn’t load invoices. ${esc(e.message)} Refresh to try again.</p>`;
+  }
+}
+
+/* ---- Rendering --------------------------------------------------------- */
+function render() {
+  $("dateTo").min = $("dateFrom").value;
+  $("dateFrom").max = $("dateTo").value;
+  const weekRows = inRange();
+  const sum = key =>
+    weekRows.reduce((t, r) => t + Number(r[key] || 0), 0);
+  const open = weekRows.reduce((t, r) => t + openCount(r), 0);
+  const matchedInvoices = weekRows.filter(r => openCount(r) === 0).length;
+  const unmatchedInvoices = weekRows.filter(r => openCount(r) > 0).length;
+
+  $("stats").innerHTML =
+    `<div>Invoices<b>${weekRows.length}</b></div>` +
+    `<div>Invoiced<b>${money(sum("invoice_amount"))}</b></div>` +
+    `<div>Balance due<b>${money(sum("balance"))}</b></div>` +
+    `<div>Lines to match<b>${open}</b></div>`;
+
+  $("tabs").innerHTML =
+    [["all", "All"], ["open", "Needs matching"], ["done", "Matched"]]
+      .map(([key, label]) =>
+        `<button class="btn" data-filter="${key}" aria-pressed="${filter === key}">${label}</button>`
+      )
+      .join("");
+
+  const query = $("search").value.trim().toLowerCase();
+  const rows = weekRows.filter(r =>
+    (filter === "all" || (filter === "open") === (openCount(r) > 0)) &&
+    (!query || `${r.company_name || ""} ${r.invoice_no || ""}`.toLowerCase().includes(query))
+  );
+
+  const ready = rows.filter(isReady);
+  visibleReady = ready;
+  for (const id of [...selected]) {
+    if (!ready.some(r => r.id === id)) selected.delete(id);
+  }
+  const allPicked = ready.length > 0 && ready.every(r => selected.has(r.id));
+
+  $("pushbar").innerHTML = `
+    <label class="selall">
+      <input type="checkbox" id="selectAll" ${allPicked ? "checked" : ""} ${ready.length ? "" : "disabled"}>
+      Select all showing (${ready.length} ready)
+    </label>
+    <span>${selected.size
+      ? `<b>${selected.size} selected</b> · ${money(total(invoices.filter(r => selected.has(r.id))))}`
+      : `${matchedInvoices} matched, ${unmatchedInvoices} need matching, ${weekRows.filter(isPushed).length} created in Zoho Books`}</span>
+    <button class="btn" data-act="export">Export exceptions</button>
+    <button class="btn primary" data-push="selected" ${selected.size ? "" : "disabled"}>
+      ${selected.size ? `Create ${selected.size} ${selected.size === 1 ? "bill" : "bills"}` : "Create bills"}
+    </button>`;
+  $("selectAll").indeterminate = !allPicked && selected.size > 0;
+
+  $("list").innerHTML = rows.map(r => {
+    const unmatched = openCount(r);
+    const status =
+      `${unmatched === 1 ? "1 Unmatched" : unmatched ? `${unmatched} Unmatched` : "Matched"}` +
+      (isDup(r) ? " · Duplicate invoice" : "");
+
+    const facts = [
+      ["Company", r.company_name],
+      ["IFZA invoice", r.invoice_no],
+      ["Invoice date", nice(r.invoice_date)],
+      ["Due date", nice(r.invoice_due_date)],
+      ["Terms", r.terms],
+      ["Invoice amount", money(r.invoice_amount)],
+      ["Balance", money(r.balance)]
+    ]
+      .map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value || "—")}</dd></div>`)
+      .join("");
+
+    return `<details data-id="${esc(r.id)}" ${openRows.has(r.id) ? "open" : ""}>
+      <summary>
+        <input type="checkbox" class="pick" data-sel="${esc(r.id)}"
+          ${selected.has(r.id) ? "checked" : ""} ${isReady(r) ? "" : "disabled"}
+          title="${esc(pickHint(r))}" aria-label="Select ${esc(r.invoice_no)} to create a bill">
+        <span class="summary-main">
+          <span class="summary-title">
+            <b>${esc(r.company_name)}</b>
+            ${r.account_id
+              ? `<a class="summary-link"
+                   href="${esc(CONFIG.crm + encodeURIComponent(r.account_id))}"
+                   target="_blank" rel="noopener"
+                   aria-label="Open ${esc(r.account_name || r.company_name)} in Zoho CRM"
+                   title="Open account in Zoho CRM">
+                   <svg viewBox="0 0 16 16" aria-hidden="true">
+                     <path d="M6.5 2H3.75A1.75 1.75 0 0 0 2 3.75v8.5A1.75 1.75 0 0 0 3.75 14h8.5A1.75 1.75 0 0 0 14 12.25V9.5M9 2h5v5M14 2 7 9"/>
+                   </svg>
+                 </a>`
+              : ""}
+          </span>
+          <small>
+            ${esc(r.invoice_no)}
+            ${r.invoice_attachment_url
+              ? `<a class="summary-link"
+                   href="${esc(r.invoice_attachment_url)}"
+                   target="_blank" rel="noopener"
+                   aria-label="Open invoice attachment for ${esc(r.invoice_no)}"
+                   title="Open invoice attachment">
+                   <svg viewBox="0 0 16 16" aria-hidden="true">
+                     <path d="M6.5 2H3.75A1.75 1.75 0 0 0 2 3.75v8.5A1.75 1.75 0 0 0 3.75 14h8.5A1.75 1.75 0 0 0 14 12.25V9.5M9 2h5v5M14 2 7 9"/>
+                   </svg>
+                 </a>`
+              : ""}
+          </small>
+        </span>
+        <span class="opt">${nice(r.invoice_date)}<small>Invoice date</small></span>
+        <span class="opt num">${money(r.invoice_amount)}<small>Amount</small></span>
+        <span class="opt num">${money(r.balance)}<small>Balance</small></span>
+        <span class="pill ${unmatched ? "open" : ""}">${status}</span>
+      </summary>
+
+      <dl class="info">${facts}</dl>
+
+      <div class="pairs">
+        <div class="pair head"><span>IFZA billed</span><span></span><span>TLZ match</span></div>
+
+        ${(r.products || []).map((p, i) => `
+          <div class="pair ${isOpen(p) ? "open" : ""}">
+            <div class="side">
+              <div class="title">
+                <b>${esc(p.item_description)}</b>
+                <b class="num">${money(p.amount)}</b>
+              </div>
+              ${p.applicant_name ? `<p>${esc(p.applicant_name)}</p>` : ""}
+              <small>Qty ${esc(p.qty)}, rate ${money(p.rate)}, taxable ${money(p.taxable_amount)}, tax ${money(p.tax_amount)}</small>
+            </div>
+
+            <div class="joint" title="${isOpen(p) ? "Needs matching" : "Matched"}">
+              <i>${isOpen(p) ? "?" : "✓"}</i>
+            </div>
+
+            <div class="side tlzside">
+              <div>
+                <b>${esc(p.tlz_product || "No TLZ product yet")}</b>
+                <small>${p.tlz_invoice_number ? "TLZ invoice " + esc(p.tlz_invoice_number) : "No TLZ invoice"}</small>
+                ${notes(r, p)}
+              </div>
+              <button class="btn ${isOpen(p) ? "primary" : ""}" data-line="${i}">
+                ${isOpen(p) ? "Match" : "Change"}
+              </button>
+            </div>
+          </div>`).join("")}
+
+        <div class="foot">
+          <span>${["Taxable|taxable_amount", "Tax|tax_amount", "Total|amount"].map(item => {
+            const [label, key] = item.split("|");
+            const lineTotal = (r.products || []).reduce(
+              (t, p) => t + Number(p[key] || 0),
+              0
+            );
+            return `${label} <b>${money(lineTotal)}</b>`;
+          }).join(" &nbsp; ")}</span>
+          <button class="btn" data-del="${esc(r.id)}" ${isPushed(r) ? "disabled" : ""}>Delete invoice</button>
+          <button class="btn primary" data-push="${esc(r.id)}" ${isReady(r) ? "" : "disabled"}>
+            ${isPushed(r)
+              ? "Created in Zoho Books"
+              : unmatched
+                ? "Match all lines to create bill"
+                : "Create bill"}
+          </button>
+        </div>
+      </div>
+    </details>`;
+  }).join("") || `<p class="empty">No invoices match. Change the dates, search or filter.</p>`;
+}
+
+function renderOptions() {
+  const query = $("productSearch").value.trim().toLowerCase();
+  const found = catalogue.filter(c =>
+    `${c.product} ${c.invoice_no}`.toLowerCase().includes(query)
+  );
+
+  const dateGap = c =>
+    Math.abs(new Date(c.date) - toDate(target.invoice.invoice_date)) || 0;
+
+  found.sort((a, b) => dateGap(a) - dateGap(b));
+
+  $("options").innerHTML = found.map(c =>
+    `<button class="btn option" data-pick="${catalogue.indexOf(c)}">
+      ${esc(c.product)}
+      <small>${esc(c.invoice_no || "No invoice number")}, ${esc(c.date)}, accrued ${money(Math.abs(Number(String(c.accrued_cost).replace(/,/g, ""))))}</small>
+    </button>`
+  ).join("") || `<p class="empty">No TLZ product found for this account.</p>`;
+}
+
+/* ---- Report ------------------------------------------------------------ */
+function summarizeReport() {
+  const from = $("reportFrom").value, to = $("reportTo").value;
+
+  if (!from || !to || from > to) {
+    $("reportSummary").textContent = "Choose a start date on or before the end date.";
+    $("confirmReport").disabled = true;
+    return;
+  }
+
+  $("confirmReport").disabled = false;
+  const rows = between(from, to);
+  const open = rows.reduce((t, r) => t + openCount(r), 0);
+  $("reportSummary").textContent =
+    `${rows.length} invoices, ${money(total(rows))}. ` +
+    (open ? `${open} lines are still unmatched and will be blank in the report.` : "All lines are matched.");
+}
+
+function openReport() {
+  const [monday, friday] = weekDates(0);
+  $("reportFrom").value = $("dateFrom").value || monday;
+  $("reportTo").value = $("dateTo").value || friday;
+  summarizeReport();
+  $("reportDlg").showModal();
+}
+
+/* ---- Events ------------------------------------------------------------ */
+function applyPeriod() {
+  const value = $("period").value;
+  $("customRange").hidden = value !== "custom";
+
+  if (value === "all") {
+    $("dateFrom").value = "";
+    $("dateTo").value = "";
+  } else if (value === "this" || value === "last") {
+    [$("dateFrom").value, $("dateTo").value] = weekDates(value === "this" ? 0 : 1);
+  } else if (value === "30") {
+    const to = new Date();
+    const from = new Date();
+    from.setDate(to.getDate() - 29);
+    $("dateFrom").value = iso(from);
+    $("dateTo").value = iso(to);
+  }
+
+  render();
+}
+
+$("period").onchange = applyPeriod;
+$("dateFrom").onchange = render;
+$("dateTo").onchange = render;
+$("search").oninput = render;
+$("productSearch").oninput = renderOptions;
+$("reportBtn").onclick = openReport;
+$("reportFrom").onchange = summarizeReport;
+$("reportTo").onchange = summarizeReport;
+
+$("confirmBill").onclick = async () => {
+  $("confirmBill").disabled = true;
+  $("confirmBill").textContent = "Creating bills...";
+
+  try {
+    const createdIds = await pushBills(billQueue.map(r => r.id));
+
+    billQueue
+      .filter(r => createdIds.includes(r.id))
+      .forEach(r => {
+        r.books_bill_id = r.books_bill_id || "created";
+      });
+
+    $("billDlg").close();
+    render();
+
+    if (createdIds.length === billQueue.length) {
+      toast(`${createdIds.length} bills created successfully`);
+    } else if (createdIds.length > 0) {
+      toast(`${createdIds.length} of ${billQueue.length} bills created successfully. Some bills could not be created.`);
+    } else {
+      toast("No bills were created. The Zoho Books integration isn’t connected yet.");
+    }
+  } catch (e) {
+    console.error(e);
+    $("confirmBill").disabled = false;
+    $("confirmBill").textContent =
+      `Create ${billQueue.length} ${billQueue.length === 1 ? "bill" : "bills"}`;
+    toast("Bill creation failed. Check the Zoho Books connection and try again.");
+  }
+};
+
+$("confirmReport").onclick = async () => {
+  const from = $("reportFrom").value, to = $("reportTo").value;
+  if (!from || !to || from > to) return;
+
+  const button = $("confirmReport");
+  button.disabled = true;
+  button.textContent = "Generating report...";
+
+  try {
+    await generateReport(from, to);
+    $("reportDlg").close();
+    toast("Report generated and emailed");
+  } catch (e) {
+    console.error(e);
+    $("reportSummary").textContent =
+      `Report generation failed: ${e.message || "Please try again."}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Generate report";
+  }
+};
+
+let deleteTarget = null;
+
+$("addInvoiceBtn").onclick = () => {
+  $("invoiceFile").value = "";
+  $("uploadStatus").textContent = "";
+  $("confirmUpload").disabled = false;
+  $("uploadDlg").showModal();
+};
+
+$("confirmUpload").onclick = async () => {
+  const file = $("invoiceFile").files[0];
+  const msg = $("uploadStatus");
+  if (!file) { msg.textContent = "Choose the invoice file first."; return; }
+  if (file.size > 50 * 1024 * 1024) { msg.textContent = "The file is over 50 MB."; return; }
+
+  const steps = ["Uploading the file", "Reading the invoice data", "Adding it to the list"];
+  $("uploadDlg").close();
+  stat.show("busy", "Uploading invoice", "Please keep this window open.", { steps, at: 0 });
+
+  let id;
+  try {
+    id = await addInvoice(file);
+  } catch (e) {
+    console.error(e);
+    stat.show("fail", "Upload failed", e.message || JSON.stringify(e));
+    return;
+  }
+
+  stat.show("busy", "Reading the invoice", "This can take up to a minute.", { steps, at: 1 });
+  const error = await invoiceAction(CONFIG.processApi, id, "processed");
+
+  stat.show("busy", "Almost done", "Updating the list.", { steps, at: 2 });
+  await load();
+
+  if (error) {
+    stat.show("fail", "Uploaded, but not fully read",
+      "The file is saved. Refresh in a minute. If the invoice is still empty, delete it and upload again.");
+  } else {
+    stat.show("ok", "Invoice added", `${file.name} was read and added to the list.`, { steps, at: 3 });
+  }
+};
+
+$("confirmDelete").onclick = async () => {
+  const inv = deleteTarget;
+  $("deleteDlg").close();
+  stat.show("busy", "Deleting invoice", `Removing ${inv.invoice_no}…`);
+
+  const error = await invoiceAction(CONFIG.deleteApi, inv.id, "deleted");
+  if (error) { stat.show("fail", "Couldn’t delete the invoice", error); return; }
+
+  invoices = invoices.filter(r => r.id !== inv.id);
+  openRows.delete(inv.id);
+  selected.delete(inv.id);
+  render();
+  stat.show("ok", "Invoice deleted", `${inv.invoice_no} for ${inv.company_name} was removed.`);
+};
+
+document.addEventListener("change", e => {
+  const box = e.target;
+
+  if (box.id === "selectAll") {
+    visibleReady.forEach(r => box.checked ? selected.add(r.id) : selected.delete(r.id));
+    render();
+    $("selectAll")?.focus();
+  } else if (box.dataset.sel) {
+    const id = box.dataset.sel;
+    box.checked ? selected.add(id) : selected.delete(id);
+    render();
+    document.querySelector(`[data-sel="${CSS.escape(id)}"]`)?.focus();
+  }
+});
+
+document.addEventListener("click", async e => {
+  if (e.target.closest("a, input")) return;
+
+  const t = e.target.closest("button, summary");
+  if (!t) return;
+
+  if (t.hasAttribute("data-close")) {
+    return t.closest("dialog").close();
+  }
+
+  if (t.tagName === "SUMMARY") {
+    const row = t.parentElement;
+
+    row.open
+      ? openRows.delete(row.dataset.id)
+      : openRows.add(row.dataset.id);
+
+    const opened = invoices.find(r => r.id === row.dataset.id);
+
+    if (openRows.has(opened.id) && !tlzRows.has(opened.account_control_no)) {
+      ensureTlz(opened).then(render);
+    }
+  } else if (t.dataset.filter) {
+    filter = t.dataset.filter;
+    render();
+  } else if (t.dataset.act === "export") {
+    await exportExceptions();
+  } else if (t.dataset.del !== undefined) {
+    deleteTarget = invoices.find(r => r.id === t.dataset.del);
+    $("deleteText").textContent =
+      `Delete ${deleteTarget.invoice_no} for ${deleteTarget.company_name} (${money(deleteTarget.invoice_amount)}, ${(deleteTarget.products || []).length} lines)? This can’t be undone.`;
+    $("deleteDlg").showModal();
+  } else if (t.dataset.push !== undefined) {
+    openBills(t.dataset.push);
+  } else if (t.dataset.line !== undefined) {
+    const invoice = invoices.find(
+      r => r.id === t.closest("details").dataset.id
+    );
+    target = { invoice, index: Number(t.dataset.line) };
+
+    const p = invoice.products[target.index];
+    $("matchLine").innerHTML =
+      `<strong class="match-company">${esc(invoice.company_name)}</strong>` +
+      `<span class="match-product">: ${esc(p.item_description)}, ${money(p.amount)}</span>`;
+
+    $("removeMatch").hidden = isOpen(p);
+    $("removeMatch").disabled = false;
+    $("removeMatch").textContent = "Remove match";
+
+    $("productSearch").value = "";
+    catalogue = [];
+    $("options").innerHTML =
+      `<p class="empty">Loading this account’s products…</p>`;
+
+    $("matchDlg").showModal();
+
+    const asked = target;
+
+    try {
+      const rows = invoice.account_control_no
+        ? await fetchTlzProducts(invoice.account_control_no)
+        : [];
+
+      if (asked !== target) return;
+
+      catalogue = rows;
+      renderOptions();
+    } catch (err) {
+      console.error(err);
+      $("options").innerHTML =
+        `<p class="empty">Couldn’t load TLZ products from ${CONFIG.tlzApi}.<br>${esc(err.message || err.description || err.responseText || JSON.stringify(err))}</p>`;
+    }
+  } else if (t.id === "removeMatch") {
+    const { invoice, index } = target;
+    const line = invoice.products[index];
+
+    t.disabled = true;
+    t.textContent = "Removing match...";
+
+    const error = await saveMatch(invoice.id, index, {
+      product: "",
+      invoice_no: ""
+    });
+
+    if (error) {
+      t.disabled = false;
+      t.textContent = "Remove match";
+      $("options").innerHTML =
+        `<p class="empty">Couldn’t remove the match. ${esc(error)}</p>`;
+      return;
+    }
+
+    Object.assign(line, {
+      tlz_product: "",
+      tlz_invoice_number: ""
+    });
+    delete line.matched_by;
+    delete line.matched_on;
+
+    $("matchDlg").close();
+    render();
+    toast("Match removed");
+  } else if (t.dataset.pick !== undefined) {
+    const c = catalogue[t.dataset.pick];
+    const { invoice, index } = target;
+    const picked = [index];
+
+    $("options").innerHTML = `<p class="empty">Saving…</p>`;
+
+    const errors = [];
+
+    for (const i of picked) {
+      const error = await saveMatch(invoice.id, i, c);
+
+      if (error) {
+        errors.push(error);
+        continue;
+      }
+
+      Object.assign(invoice.products[i], {
+        tlz_product: c.product,
+        tlz_invoice_number: c.invoice_no
+      });
+    }
+
+    render();
+
+    if (errors.length) {
+      $("options").innerHTML =
+        `<p class="empty">Not saved. ${esc(errors[0])}</p>`;
+      return;
+    }
+
+    $("matchDlg").close();
+    toast("Match saved");
+  }
+});
+
+load();
