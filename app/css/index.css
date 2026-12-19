@@ -1,10 +1,15 @@
 :root {
-  --g: #0f7a43;
-  --dark: #0a4f2c;
-  --tint: #e8f6ee;
-  --soft: #f6fbf8;
-  --line: #d6eade;
-  --muted: #547264;
+  --g: #2a78a3;
+  --dark: #304063;
+  --tint: #e6f2f9;
+  --soft: #f5f9fc;
+  --line: #d3e2ee;
+  --muted: #50647a;
+  --sky: #38abd5;
+  --orange: #fd8133;
+  --orange-dark: #a64b0b;
+  --orange-soft: #fff3e8;
+  --ink-on-orange: #1c2742;
 }
 
 * {
@@ -15,22 +20,11 @@ body {
   margin: 0;
   padding: 10px;
   font: 13px/1.5 "Instrument Sans", system-ui, sans-serif;
-  color: #10281c;
+  color: #17223b;
 }
 
 [hidden] {
   display: none !important;
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  height: calc(100vh - 20px);
-  min-height: 560px;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  overflow: hidden;
 }
 
 h1 {
@@ -47,9 +41,26 @@ p {
   margin: 2px 0;
 }
 
-.top {
-  background: var(--g);
-  color: #fff;
+a {
+  color: var(--g);
+  font-weight: 600;
+}
+
+:focus-visible {
+  outline: 3px solid var(--sky);
+  outline-offset: 2px;
+}
+
+/* ---- Page shell ---- */
+.card {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 20px);
+  min-height: 560px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
 }
 
 .bar {
@@ -64,15 +75,30 @@ p {
 .bar.top {
   min-height: 58px;
   padding: 10px 18px;
+  background: var(--dark);
+  color: #fff;
+  border-bottom: 4px solid var(--orange);
 }
 
-.row,
-.tabs {
+.brand {
   display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 
+.logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ---- Buttons and inputs ---- */
 .btn,
 input,
 select {
@@ -95,21 +121,27 @@ select {
   background: var(--tint);
 }
 
-.primary,
-.primary:hover,
-.tabs [aria-pressed="true"] {
-  background: var(--g);
-  border-color: var(--g);
-  color: #fff;
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.primary {
+  background: var(--orange);
+  border-color: var(--orange);
+  color: var(--ink-on-orange);
 }
 
 .primary:hover {
   background: var(--dark);
+  border-color: var(--dark);
+  color: #fff;
 }
 
-.btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+.primary:disabled:hover {
+  background: var(--orange);
+  border-color: var(--orange);
+  color: var(--ink-on-orange);
 }
 
 .report-button,
@@ -123,17 +155,19 @@ select {
   background: var(--tint);
 }
 
-:focus-visible {
-  outline: 3px solid #52b788;
-  outline-offset: 2px;
+.danger {
+  background: var(--dark);
+  border-color: var(--dark);
+  color: #fff;
 }
 
-.guide {
-  padding: 8px 20px;
-  background: var(--tint);
-  color: var(--dark);
+.danger:hover {
+  background: var(--g);
+  border-color: var(--g);
+  color: #fff;
 }
 
+/* ---- Summary numbers ---- */
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -154,12 +188,30 @@ select {
   color: var(--dark);
 }
 
+/* ---- Filters ---- */
+.controls {
+  gap: 16px;
+}
+
 #search {
   flex: 1;
   max-width: 420px;
 }
 
-/* Date range filter */
+.field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.field select {
+  width: auto;
+  margin: 0;
+}
+
+.custom-range,
 .range-filter {
   display: flex;
   flex-wrap: wrap;
@@ -174,11 +226,50 @@ select {
   gap: 6px;
 }
 
+.custom-range input,
 .range-filter input {
   padding: 6px 10px;
 }
 
-/* Select all and per-invoice tick boxes */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.tabs .btn {
+  margin-left: -1px;
+  border-radius: 0;
+}
+
+.tabs .btn:first-child {
+  margin-left: 0;
+  border-radius: 9px 0 0 9px;
+}
+
+.tabs .btn:last-child {
+  border-radius: 0 9px 9px 0;
+}
+
+.tabs [aria-pressed="true"] {
+  background: var(--dark);
+  border-color: var(--dark);
+  color: #fff;
+}
+
+/* ---- Select all and bill bar ---- */
+.pushbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  margin: 0 20px 12px;
+  padding: 10px 14px;
+  background: var(--tint);
+  border-radius: 12px;
+  color: var(--dark);
+}
+
 .selall {
   display: flex;
   align-items: center;
@@ -201,25 +292,19 @@ input.pick:disabled,
   opacity: 0.4;
 }
 
-.pushbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  justify-content: space-between;
-  align-items: center;
-  margin: 0 20px 12px;
-  padding: 10px 14px;
-  background: var(--tint);
-  border-radius: 12px;
-  color: var(--dark);
-}
-
+/* ---- Invoice list ---- */
 .list {
   flex: 1;
   overflow: auto;
   padding: 0 20px 20px;
   background: var(--soft);
   border-top: 1px solid var(--line);
+}
+
+.empty {
+  padding: 36px;
+  text-align: center;
+  color: var(--muted);
 }
 
 details {
@@ -231,7 +316,7 @@ details {
 }
 
 details[open] {
-  border-color: var(--g);
+  border-color: var(--dark);
 }
 
 summary {
@@ -320,15 +405,22 @@ summary small .summary-link {
   border: 1px solid var(--line);
 }
 
+.pill.ok {
+  background: var(--g);
+  border-color: var(--g);
+  color: #fff;
+}
+
 .pill.open {
-  background: #fff;
-  border: 2px dashed var(--g);
+  background: var(--orange-soft);
+  border: 2px dashed var(--orange);
+  color: var(--orange-dark);
 }
 
 .info {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 36px;
   margin: 0;
   padding: 16px;
 }
@@ -341,8 +433,16 @@ summary small .summary-link {
 .info dd {
   margin: 0;
   font-weight: 600;
+  white-space: nowrap;
 }
 
+.info dd small {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* ---- IFZA line next to its TLZ match ---- */
 .pairs {
   padding: 0 16px 16px;
 }
@@ -386,7 +486,7 @@ summary small .summary-link {
 
 .open .tlzside {
   background: #fff;
-  border: 2px dashed var(--g);
+  border: 2px dashed var(--orange);
 }
 
 .joint {
@@ -409,17 +509,13 @@ summary small .summary-link {
 }
 
 .open .joint {
-  background-image: repeating-linear-gradient(
-    90deg,
-    var(--g) 0 5px,
-    transparent 5px 10px
-  );
+  background-image: repeating-linear-gradient(90deg, var(--orange) 0 5px, transparent 5px 10px);
 }
 
 .open .joint i {
   background: #fff;
-  color: var(--g);
-  border: 2px solid var(--g);
+  color: var(--orange-dark);
+  border: 2px solid var(--orange);
 }
 
 .foot {
@@ -433,89 +529,44 @@ summary small .summary-link {
   border-top: 1px solid var(--line);
 }
 
-.billlist {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: 40vh;
-  overflow: auto;
-}
-
-.billlist li {
-  display: flex;
-  justify-content: space-between;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.billlist small {
-  display: block;
-  color: var(--muted);
-}
-
+/* ---- Warnings ---- */
 .side small.warn,
 .warn {
   color: var(--dark);
   font-weight: 700;
-  border-left: 3px solid var(--dark);
+  border-left: 3px solid var(--orange);
   padding-left: 8px;
   margin-top: 6px;
 }
 
-.scroll {
-  overflow-x: auto;
+.gapbox {
+  margin-top: 12px;
+  padding: 12px;
+  border: 2px solid var(--orange);
+  border-radius: 10px;
+  background: var(--orange-soft);
 }
 
-table {
-  width: 100%;
-  min-width: 1050px;
-  border-collapse: collapse;
-}
-
-th,
-td {
-  padding: 10px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-}
-
-th {
-  font-size: 12px;
-  color: var(--dark);
-  background: var(--tint);
-}
-
-.tlz {
-  border-left: 3px solid var(--g);
-  background: var(--soft);
-}
-
-tr.open .tlz {
-  background: repeating-linear-gradient(
-    45deg,
-    #fff,
-    #fff 7px,
-    var(--tint) 7px,
-    var(--tint) 14px
-  );
-}
-
-tfoot td {
-  font-weight: 700;
-}
-
-a {
-  color: var(--g);
+.ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
   font-weight: 600;
 }
 
-.empty {
-  padding: 36px;
-  text-align: center;
-  color: var(--muted);
+.ack input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--g);
 }
 
+.gap {
+  color: var(--orange-dark);
+}
+
+/* ---- Dialogs ---- */
 dialog {
   color: inherit;
   border: 1px solid var(--line);
@@ -525,7 +576,7 @@ dialog {
 }
 
 dialog::backdrop {
-  background: rgb(6 40 22 / 50%);
+  background: rgb(28 39 66 / 55%);
 }
 
 dialog header {
@@ -565,11 +616,6 @@ dialog select {
   font-weight: 400;
 }
 
-.check {
-  display: block;
-  margin: 6px 0 12px;
-}
-
 .option {
   display: block;
   width: 100%;
@@ -583,6 +629,31 @@ dialog select {
   font-weight: 400;
 }
 
+.billlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.billlist li {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.billlist small {
+  display: block;
+  color: var(--muted);
+}
+
+#invoiceFile {
+  width: 100%;
+  margin: 8px 0;
+}
+
 #toast {
   position: fixed;
   bottom: 24px;
@@ -594,25 +665,7 @@ dialog select {
   border-radius: 99px;
 }
 
-/* Delete button and file input */
-.danger {
-  background: var(--dark);
-  border-color: var(--dark);
-  color: #fff;
-}
-
-.danger:hover {
-  background: var(--g);
-  border-color: var(--g);
-  color: #fff;
-}
-
-#invoiceFile {
-  width: 100%;
-  margin: 8px 0;
-}
-
-/* Status window (export, upload, delete) */
+/* ---- Status window (export, upload, delete) ---- */
 .status {
   width: min(380px, 92vw);
   text-align: center;
@@ -631,7 +684,7 @@ dialog select {
 
 .sicon.busy {
   border: 5px solid var(--tint);
-  border-top-color: var(--g);
+  border-top-color: var(--orange);
   animation: spin 0.9s linear infinite;
 }
 
@@ -641,8 +694,8 @@ dialog select {
 }
 
 .sicon.fail {
-  border: 3px solid var(--dark);
-  color: var(--dark);
+  border: 3px solid var(--orange);
+  color: var(--orange-dark);
 }
 
 @keyframes spin {
@@ -711,38 +764,11 @@ dialog select {
   display: block;
   width: 0;
   height: 100%;
-  background: var(--g);
+  background: var(--orange);
   transition: width 0.2s;
 }
 
-.controls { gap: 16px; }
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-weight: 600;
-}
-
-.field select { width: auto; margin: 0; }
-
-.custom-range {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-}
-
-.custom-range input { padding: 6px 10px; }
-
-/* Joined status buttons */
-.tabs { gap: 0; }
-.tabs .btn { border-radius: 0; margin-left: -1px; }
-.tabs .btn:first-child { border-radius: 9px 0 0 9px; margin-left: 0; }
-.tabs .btn:last-child { border-radius: 0 9px 9px 0; }
-
-/* Mobile */
+/* ---- Mobile ---- */
 @media (max-width: 760px) {
   summary {
     grid-template-columns: 22px 1fr auto;
