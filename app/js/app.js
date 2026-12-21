@@ -4,6 +4,7 @@ const CONFIG = {
   publicKey: "",
   tlzApi: "get_tlz_products",
   tlzPublicKey: "",
+  searchApi: "search_tlz_invoice",
   saveApi: "save_ifza_match",
   approveApi: "approve_ifza_invoice",
   processApi: "process_ifza_invoice",
@@ -15,78 +16,6 @@ const CONFIG = {
   field: "Invoice_Attachment"
 };
 
-/* ---- API helpers ------------------------------------------------------- */
-function call(api_name, http_method, extra) {
-  return ZOHO.CREATOR.DATA.invokeCustomApi({ api_name, workspace_name: CONFIG.workspace, http_method, ...extra });
-}
-
-async function fetchTlzProducts(controlNo) {
-  const cfg = { api_name: CONFIG.tlzApi, workspace_name: CONFIG.workspace, http_method: "GET",
-    query_params: "control_no=" + encodeURIComponent(controlNo) };
-  if (CONFIG.tlzPublicKey) cfg.public_key = CONFIG.tlzPublicKey;
-  return netRows(parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg)));
-}
-
-// One option per product and TLZ invoice; fully reversed entries are hidden.
-function netRows(rows) {
-  const groups = new Map();
-  rows.forEach(r => {
-    const key = `${r.product}|${r.invoice_no}`;
-    const g = groups.get(key) || { ...r, accrued_cost: 0, count: 0 };
-    g.accrued_cost += Number(String(r.accrued_cost).replace(/,/g, "")) || 0;
-    g.count++;
-    groups.set(key, g);
-  });
-  return [...groups.values()].filter(g => g.count === 1 || Math.abs(g.accrued_cost) >= 0.005);
-}
-
-// Returns "" when saved, otherwise the reason it failed. Empty values remove a match.
-async function saveMatch(invoiceId, lineIndex, product) {
-  const line = invoices.find(r => r.id === invoiceId)?.products?.[lineIndex];
-  if (!line?.id) return "get_ifza_invoices isn’t returning the line ID. Update that function, then refresh.";
-  try {
-    const res = await call(CONFIG.saveApi, "POST", { payload: {
-      invoice_id: invoiceId, line_id: line.id, product: product.product, tlz_invoice: product.invoice_no } });
-    const text = typeof res === "string" ? res : JSON.stringify(res);
-    return /status\W+saved/i.test(text) ? "" : text;
-  } catch (e) {
-    console.error(e);
-    return e.message || e.description || e.responseText || JSON.stringify(e);
-  }
-}
-
-// Returns "" on success, otherwise the server's message.
-async function invoiceAction(api, id, done, extra = {}) {
-  try {
-    const res = await call(api, "POST", { payload: { invoice_id: id, ...extra } });
-    const text = typeof res === "string" ? res : JSON.stringify(res);
-    return new RegExp(`status\\W+${done}`).test(text) ? "" : (text.match(/error\W+([^"\\]+)/)?.[1] || text);
-  } catch (e) {
-    console.error(e);
-    return e.message || e.description || e.responseText || JSON.stringify(e);
-  }
-}
-
-async function addInvoice(file) {
-  const created = await ZOHO.CREATOR.DATA.addRecords({
-    form_name: CONFIG.form, payload: { data: { Company_Name: "Processing…" } } });
-  const id = created?.data?.ID || created?.data?.[0]?.data?.ID;
-  if (!id) throw new Error("The record wasn’t created. " + JSON.stringify(created));
-  await ZOHO.CREATOR.FILE.uploadFile({ report_name: CONFIG.report, id, field_name: CONFIG.field, file });
-  return id;
-}
-
-async function generateReport(from, to) {
-  let body = await call(CONFIG.reportApi, "POST", { payload: { week_monday_text: from, week_friday_text: to } });
-  if (typeof body === "string") body = JSON.parse(body);
-  if (body?.result != null) body = typeof body.result === "string" ? JSON.parse(body.result) : body.result;
-  if (body?.status !== "success") throw new Error(body?.message || "The report could not be generated.");
-  return body;
-}
-
-// Return the ids that Zoho Books accepted. Nothing is sent until this is wired in.
-async function pushBills(ids) { return []; }
-
 /* ---- State and helpers ------------------------------------------------- */
 const $ = id => document.getElementById(id);
 let invoices = [], catalogue = [], filter = "all", target = null, deleteTarget = null, billQueue = [], visibleReady = [];
@@ -94,6 +23,7 @@ const openRows = new Set(), selected = new Set(), tlzRows = new Map();
 
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = v => "AED " + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const friendly = t => String(t).match(/error\W+([^"\\]+)/)?.[1] || t;
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const toDate = v => new Date(String(v).slice(0, 10) + "T00:00:00");
 const nice = v => isNaN(toDate(v)) ? (v || "—") : toDate(v).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
@@ -167,8 +97,19 @@ const stat = {
     if (!$("statusDlg").open) $("statusDlg").showModal();
   }
 };
-$("statusClose").onclick = () => $("statusDlg").close();
-$("statusDlg").oncancel = e => { if (stat.busy) e.preventDefault(); };
+
+// If anything breaks while the page starts, say what, instead of loading forever.
+window.addEventListener("error", e => {
+  const list = $("list");
+  if (list && list.textContent.includes("Loading invoices")) {
+    list.innerHTML = `<p class="empty">The page hit an error: ${esc(e.message)} (line ${e.lineno}).</p>`;
+  }
+});
+
+/* ---- API helpers ------------------------------------------------------- */
+function call(api_name, http_method, extra) {
+  return ZOHO.CREATOR.DATA.invokeCustomApi({ api_name, workspace_name: CONFIG.workspace, http_method, ...extra });
+}
 
 // The invoices function returns dates without quotes, which is not valid JSON.
 function parse(res) {
@@ -181,6 +122,77 @@ function parse(res) {
   throw new Error("The response has no records.");
 }
 
+async function fetchTlzProducts(controlNo) {
+  const cfg = { api_name: CONFIG.tlzApi, workspace_name: CONFIG.workspace, http_method: "GET",
+    query_params: "control_no=" + encodeURIComponent(controlNo) };
+  if (CONFIG.tlzPublicKey) cfg.public_key = CONFIG.tlzPublicKey;
+  return netRows(parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg)));
+}
+
+async function searchTlzInvoice(invoiceNo) {
+  return netRows(parse(await call(CONFIG.searchApi, "GET", { query_params: "invoice_no=" + encodeURIComponent(invoiceNo) })));
+}
+
+// One option per product and TLZ invoice; fully reversed entries are hidden.
+function netRows(rows) {
+  const groups = new Map();
+  rows.forEach(r => {
+    const key = `${r.product}|${r.invoice_no}`;
+    const g = groups.get(key) || { ...r, accrued_cost: 0, count: 0 };
+    g.accrued_cost += Number(String(r.accrued_cost).replace(/,/g, "")) || 0;
+    g.count++;
+    groups.set(key, g);
+  });
+  return [...groups.values()].filter(g => g.count === 1 || Math.abs(g.accrued_cost) >= 0.005);
+}
+
+// Returns "" when saved, otherwise the reason it failed. Empty values remove a match.
+async function saveMatch(invoiceId, lineIndex, product) {
+  const line = invoices.find(r => r.id === invoiceId)?.products?.[lineIndex];
+  if (!line?.id) return "get_ifza_invoices isn’t returning the line ID. Update that function, then refresh.";
+  try {
+    const res = await call(CONFIG.saveApi, "POST", { payload: {
+      invoice_id: invoiceId, line_id: line.id, product: product.product, tlz_invoice: product.invoice_no } });
+    const text = typeof res === "string" ? res : JSON.stringify(res);
+    return /status\W+saved/i.test(text) ? "" : friendly(text);
+  } catch (e) {
+    console.error(e);
+    return friendly(e.message || e.description || e.responseText || JSON.stringify(e));
+  }
+}
+
+// Returns "" on success, otherwise the server's message.
+async function invoiceAction(api, id, done, extra = {}) {
+  try {
+    const res = await call(api, "POST", { payload: { invoice_id: id, ...extra } });
+    const text = typeof res === "string" ? res : JSON.stringify(res);
+    return new RegExp(`status\\W+${done}`).test(text) ? "" : friendly(text);
+  } catch (e) {
+    console.error(e);
+    return friendly(e.message || e.description || e.responseText || JSON.stringify(e));
+  }
+}
+
+async function addInvoice(file) {
+  const created = await ZOHO.CREATOR.DATA.addRecords({
+    form_name: CONFIG.form, payload: { data: { Company_Name: "Processing…" } } });
+  const id = created?.data?.ID || created?.data?.[0]?.data?.ID;
+  if (!id) throw new Error("The record wasn’t created. " + JSON.stringify(created));
+  await ZOHO.CREATOR.FILE.uploadFile({ report_name: CONFIG.report, id, field_name: CONFIG.field, file });
+  return id;
+}
+
+async function generateReport(from, to) {
+  let body = await call(CONFIG.reportApi, "POST", { payload: { week_monday_text: from, week_friday_text: to } });
+  if (typeof body === "string") body = JSON.parse(body);
+  if (body?.result != null) body = typeof body.result === "string" ? JSON.parse(body.result) : body.result;
+  if (body?.status !== "success") throw new Error(body?.message || "The report could not be generated.");
+  return body;
+}
+
+// Return the ids that Zoho Books accepted. Nothing is sent until this is wired in.
+async function pushBills(ids) { return []; }
+
 async function load() {
   try {
     const cfg = { api_name: CONFIG.api, workspace_name: CONFIG.workspace, http_method: "GET" };
@@ -190,7 +202,7 @@ async function load() {
     render();
   } catch (e) {
     console.error(e);
-    $("list").innerHTML = `<p class="empty">Couldn’t load invoices. ${esc(e.message)} Refresh to try again.</p>`;
+    $("list").innerHTML = `<p class="empty">Couldn’t load invoices. ${esc(e.message || e.description || JSON.stringify(e))} Refresh to try again.</p>`;
   }
 }
 
@@ -358,6 +370,7 @@ function render() {
     ].map(([key, html]) => `<div><dt>${key}</dt><dd>${html}</dd></div>`).join("");
 
     const lineSum = key => money((r.products || []).reduce((t, p) => t + Number(p[key] || 0), 0));
+    const cannotApprove = !isApproved(r) && unmatched > 0;
 
     return `<details data-id="${esc(r.id)}" ${openRows.has(r.id) ? "open" : ""}>
       <summary>
@@ -402,7 +415,9 @@ function render() {
                 <small>${p.tlz_invoice_number ? "TLZ invoice " + esc(p.tlz_invoice_number) : "No TLZ invoice"}</small>
                 ${notes(r, p)}
               </div>
-              <button class="btn ${isOpen(p) ? "primary" : ""}" data-line="${i}">${isOpen(p) ? "Match" : "Change"}</button>
+              ${isPushed(r)
+                ? `<span class="locked" title="A bill was created in Zoho Books, so this match is final">In Zoho Books</span>`
+                : `<button class="btn ${isOpen(p) ? "primary" : ""}" data-line="${i}">${isOpen(p) ? "Match" : "Change"}</button>`}
             </div>
           </div>`).join("")}
 
@@ -410,7 +425,10 @@ function render() {
           <span>Taxable <b>${lineSum("taxable_amount")}</b> &nbsp; Tax <b>${lineSum("tax_amount")}</b> &nbsp; Total <b>${lineSum("amount")}</b></span>
           ${isPushed(r) ? "" : `
             <button class="btn" data-del="${esc(r.id)}">Delete invoice</button>
-            <button class="btn" data-approve="${esc(r.id)}">${isApproved(r) ? "Revoke approval" : unmatched ? `Approve matches (${unmatched} unmatched)` : "Approve matches"}</button>`}
+            <button class="btn" data-approve="${esc(r.id)}" ${cannotApprove ? "disabled" : ""}
+              title="${cannotApprove ? "Match every product first" : ""}">
+              ${isApproved(r) ? "Revoke approval" : unmatched ? `Match ${unmatched} more to approve` : "Approve matches"}
+            </button>`}
           <button class="btn primary" data-push="${esc(r.id)}" ${isReady(r) ? "" : "disabled"} title="${esc(pickHint(r))}">
             ${isPushed(r) ? "Created in Zoho Books" : isApproved(r) ? "Create bill" : "Approve to create bill"}
           </button>
@@ -428,8 +446,8 @@ function renderOptions() {
 
   $("options").innerHTML = found.map(c =>
     `<button class="btn option" data-pick="${catalogue.indexOf(c)}">${esc(c.product)}
-      <small>${esc(c.invoice_no || "No invoice number")}, ${esc(c.date)}, accrued ${money(Math.abs(Number(String(c.accrued_cost).replace(/,/g, ""))))}</small>
-    </button>`).join("") || `<p class="empty">No TLZ product found for this account.</p>`;
+      <small>${esc(c.invoice_no || "No invoice number")}, ${esc(c.date)}, accrued ${money(Math.abs(Number(String(c.accrued_cost).replace(/,/g, ""))))}${c.fromSearch ? " · from invoice search" : ""}</small>
+    </button>`).join("") || `<p class="empty">No TLZ product found for this account. Use the invoice search below.</p>`;
 }
 
 /* ---- Report ------------------------------------------------------------ */
@@ -474,6 +492,21 @@ function applyPeriod() {
   render();
 }
 
+// Adds the "search by TLZ invoice number" box to the match panel if the page doesn't have it yet.
+if (!$("lookupInput")) {
+  $("options").insertAdjacentHTML("afterend", `
+    <div class="lookup">
+      <p><b>Can’t find it?</b> Search by TLZ invoice number.</p>
+      <div class="lookup-row">
+        <input id="lookupInput" type="search" placeholder="e.g. INV-022347" aria-label="TLZ invoice number">
+        <button class="btn primary" id="lookupBtn" type="button">Search</button>
+      </div>
+      <p id="lookupResults" class="muted-note" role="status"></p>
+    </div>`);
+}
+
+$("statusClose").onclick = () => $("statusDlg").close();
+$("statusDlg").oncancel = e => { if (stat.busy) e.preventDefault(); };
 $("period").onchange = applyPeriod;
 $("dateFrom").onchange = render;
 $("dateTo").onchange = render;
@@ -482,6 +515,33 @@ $("productSearch").oninput = renderOptions;
 $("reportBtn").onclick = openReport;
 $("reportFrom").onchange = summarizeReport;
 $("reportTo").onchange = summarizeReport;
+
+$("lookupBtn").onclick = async () => {
+  const no = $("lookupInput").value.trim();
+  const out = $("lookupResults");
+  if (!no) { out.textContent = "Enter an invoice number first."; return; }
+
+  $("lookupBtn").disabled = true;
+  out.textContent = "Searching…";
+  try {
+    const rows = await searchTlzInvoice(no);
+    rows
+      .filter(r => !catalogue.some(c => c.product === r.product && c.invoice_no === r.invoice_no))
+      .forEach(r => catalogue.push({ ...r, fromSearch: true }));
+    renderOptions();
+    out.textContent = rows.length
+      ? `${rows.length} product(s) found on ${no}. They’ve been added to the list above.`
+      : `No products found for ${no}. Check the number and try again.`;
+  } catch (e) {
+    console.error(e);
+    const msg = String(e.message || e.description || e.responseText || "");
+    out.textContent = /exist|draft|disabled/i.test(msg)
+      ? "Invoice search isn’t available yet."
+      : "Search failed. " + friendly(msg || "Please try again.");
+  }
+  $("lookupBtn").disabled = false;
+};
+$("lookupInput").onkeydown = e => { if (e.key === "Enter") $("lookupBtn").click(); };
 
 $("confirmBill").onclick = async () => {
   const label = `Create ${billQueue.length} ${billQueue.length === 1 ? "bill" : "bills"}`;
@@ -624,6 +684,10 @@ document.addEventListener("click", async e => {
   } else if (t.dataset.approve !== undefined) {
     const inv = invoices.find(r => r.id === t.dataset.approve);
     const revoke = isApproved(inv);
+    if (!revoke && openCount(inv)) {
+      toast(`${openCount(inv)} product(s) still need a match before this invoice can be approved.`);
+      return;
+    }
     t.disabled = true;
 
     const error = await invoiceAction(CONFIG.approveApi, inv.id, revoke ? "revoked" : "approved",
@@ -640,6 +704,10 @@ document.addEventListener("click", async e => {
     openBills(t.dataset.push);
   } else if (t.dataset.line !== undefined) {
     const invoice = invoices.find(r => r.id === t.closest("details").dataset.id);
+    if (isPushed(invoice)) {
+      toast("This invoice already has a bill, so its matches are locked.");
+      return;
+    }
     target = { invoice, index: Number(t.dataset.line) };
 
     const p = invoice.products[target.index];
@@ -651,6 +719,8 @@ document.addEventListener("click", async e => {
     $("removeMatch").disabled = false;
     $("removeMatch").textContent = "Remove match";
     $("productSearch").value = "";
+    $("lookupInput").value = "";
+    $("lookupResults").textContent = "";
     catalogue = [];
     $("options").innerHTML = `<p class="empty">Loading this account’s products…</p>`;
     $("matchDlg").showModal();
@@ -701,6 +771,10 @@ document.addEventListener("click", async e => {
       return;
     }
 
+    if (c.fromSearch) {
+      const key = invoice.account_control_no;
+      tlzRows.set(key, [...(tlzRows.get(key) || []), c]);
+    }
     Object.assign(invoice.products[index], { tlz_product: c.product, tlz_invoice_number: c.invoice_no });
     invoice.approved_by = "";
     invoice.approved_on = "";

@@ -59,6 +59,14 @@
     <button class="btn" id="removeMatch" type="button" hidden>Remove match</button>
     <p>Showing TLZ products for this account only.</p>
     <div id="options"></div>
+    <div class="lookup">
+  <p><b>Can’t find it?</b> Search by TLZ invoice number.</p>
+    <div class="lookup-row">
+      <input id="lookupInput" type="search" placeholder="e.g. INV-022347" aria-label="TLZ invoice number">
+      <button class="btn primary" id="lookupBtn" type="button">Search</button>
+    </div>
+    <p id="lookupResults" class="muted-note" role="status"></p>
+  </div>
   </dialog>
 
   <dialog id="reportDlg">

@@ -791,3 +791,19 @@ dialog select {
     background: none !important;
   }
 }
+
+.locked {
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lookup { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lookup-row { display: flex; gap: 8px; margin-top: 6px; }
+.lookup-row input { flex: 1; margin: 0; }
+.muted-note { color: var(--muted); }
