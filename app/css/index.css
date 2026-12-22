@@ -417,6 +417,7 @@ summary small .summary-link {
   color: var(--orange-dark);
 }
 
+/* Invoice details, kept on one line when there is room */
 .info {
   display: flex;
   flex-wrap: wrap;
@@ -516,6 +517,17 @@ summary small .summary-link {
   background: #fff;
   color: var(--orange-dark);
   border: 2px solid var(--orange);
+}
+
+.locked {
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .foot {
@@ -629,6 +641,27 @@ dialog select {
   font-weight: 400;
 }
 
+.lookup {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.lookup-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.lookup-row input {
+  flex: 1;
+  margin: 0;
+}
+
+.muted-note {
+  color: var(--muted);
+}
+
 .billlist {
   list-style: none;
   margin: 0;
@@ -669,6 +702,10 @@ dialog select {
 .status {
   width: min(380px, 92vw);
   text-align: center;
+}
+
+#statusText {
+  white-space: pre-line;
 }
 
 .sicon {
@@ -791,19 +828,3 @@ dialog select {
     background: none !important;
   }
 }
-
-.locked {
-  padding: 4px 10px;
-  border-radius: 99px;
-  border: 1px solid var(--line);
-  background: #fff;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.lookup { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-.lookup-row { display: flex; gap: 8px; margin-top: 6px; }
-.lookup-row input { flex: 1; margin: 0; }
-.muted-note { color: var(--muted); }

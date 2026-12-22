@@ -12,7 +12,7 @@
     <header class="bar top">
       <div class="brand">
         <img class="logo" src="images/tlz_logo.png" alt="TLZ">
-        <h1>IFZA Invoice Reconciliation</h1>
+        <h1>TLZ Invoice Reconciliation</h1>
       </div>
       <div class="row">
         <button class="btn report-button" id="addInvoiceBtn">Add invoice</button>
@@ -41,6 +41,10 @@
         <input type="date" id="dateTo" aria-label="To date">
       </span>
 
+      <label class="field" for="vendor">Vendor
+        <select id="vendor"><option value="">All vendors</option></select>
+      </label>
+
       <div class="field">
         <span>Show</span>
         <div class="tabs" id="tabs" role="group" aria-label="Show invoices"></div>
@@ -60,13 +64,13 @@
     <p>Showing TLZ products for this account only.</p>
     <div id="options"></div>
     <div class="lookup">
-  <p><b>Can’t find it?</b> Search by TLZ invoice number.</p>
-    <div class="lookup-row">
-      <input id="lookupInput" type="search" placeholder="e.g. INV-022347" aria-label="TLZ invoice number">
-      <button class="btn primary" id="lookupBtn" type="button">Search</button>
+      <p><b>Can’t find it?</b> Search by TLZ invoice number.</p>
+      <div class="lookup-row">
+        <input id="lookupInput" type="search" placeholder="e.g. INV-022347" aria-label="TLZ invoice number">
+        <button class="btn primary" id="lookupBtn" type="button">Search</button>
+      </div>
+      <p id="lookupResults" class="muted-note" role="status"></p>
     </div>
-    <p id="lookupResults" class="muted-note" role="status"></p>
-  </div>
   </dialog>
 
   <dialog id="reportDlg">
@@ -86,11 +90,11 @@
   </dialog>
 
   <dialog id="uploadDlg">
-    <header><h2>Add invoice</h2><button class="btn" data-close>Close</button></header>
-    <p>Upload the IFZA invoice. The system reads it and adds it to the list.</p>
-    <input type="file" id="invoiceFile" accept=".pdf,image/*" aria-label="Invoice file">
+    <header><h2>Add invoices</h2><button class="btn" data-close>Close</button></header>
+    <p>Upload one or more invoices (up to 10 at a time). The system reads each one and adds it to the list.</p>
+    <input type="file" id="invoiceFile" accept=".pdf,image/*" multiple aria-label="Invoice files">
     <p id="uploadStatus" class="context" role="status"></p>
-    <button class="btn primary" id="confirmUpload">Upload invoice</button>
+    <button class="btn primary" id="confirmUpload">Upload invoices</button>
   </dialog>
 
   <dialog id="deleteDlg">

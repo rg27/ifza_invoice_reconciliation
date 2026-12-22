@@ -39,9 +39,10 @@ function when(v) {
 }
 const total = rows => rows.reduce((t, r) => t + Number(r.invoice_amount || 0), 0);
 
+const vendorOf = r => r.vendor_name || r.jurisdiction || "Unknown vendor";
 const isOpen = p => !p.tlz_product || !p.tlz_invoice_number;
 const openCount = r => (r.products || []).filter(isOpen).length;
-const isDup = r => invoices.filter(x => x.invoice_no === r.invoice_no).length > 1;
+const isDup = r => invoices.filter(x => x.invoice_no === r.invoice_no && vendorOf(x) === vendorOf(r)).length > 1;
 const isPushed = r => Boolean(r.books_bill_id);
 const isApproved = r => Boolean(r.approved_by);
 const isReady = r => !isPushed(r) && !isDup(r) && (r.products || []).length > 0 && isApproved(r);
@@ -58,7 +59,8 @@ const between = (from, to) => invoices.filter(r => {
   const d = String(r.invoice_date || "").slice(0, 10);
   return (!from || d >= from) && (!to || d <= to);
 });
-const inRange = () => between($("dateFrom").value, $("dateTo").value);
+const inRange = () => between($("dateFrom").value, $("dateTo").value)
+  .filter(r => !$("vendor").value || vendorOf(r) === $("vendor").value);
 
 // Monday to Friday. offset 0 = this week, 1 = last week.
 function weekDates(offset) {
@@ -122,16 +124,44 @@ function parse(res) {
   throw new Error("The response has no records.");
 }
 
-async function fetchTlzProducts(controlNo) {
+async function fetchTlzProducts(controlNo, jurisdiction = "") {
   const cfg = { api_name: CONFIG.tlzApi, workspace_name: CONFIG.workspace, http_method: "GET",
-    query_params: "control_no=" + encodeURIComponent(controlNo) };
+    query_params: "control_no=" + encodeURIComponent(controlNo) + "&jurisdiction=" + encodeURIComponent(jurisdiction) };
   if (CONFIG.tlzPublicKey) cfg.public_key = CONFIG.tlzPublicKey;
   return netRows(parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg)));
 }
 
 async function searchTlzInvoice(invoiceNo) {
-  return netRows(parse(await call(CONFIG.searchApi, "GET", { query_params: "invoice_no=" + encodeURIComponent(invoiceNo) })));
+  const raw = await call(CONFIG.searchApi, "POST", {
+    payload: {
+      invoice_no: invoiceNo
+    }
+  });
+
+  console.log("SEARCH API RAW RESPONSE:", raw);
+
+  const rows = parse(raw);
+
+  console.log("SEARCH API PARSED RESPONSE:", rows);
+  console.log("SEARCH API PARSED COUNT:", rows?.length);
+
+  if (Array.isArray(rows)) {
+    rows.forEach((r, i) => {
+      console.log(
+        `ROW ${i + 1} FULL DATA:`,
+        JSON.stringify(r, null, 2)
+      );
+
+      console.log(`ROW ${i + 1} PRODUCT:`, r.product);
+      console.log(`ROW ${i + 1} INVOICE:`, r.invoice_no);
+      console.log(`ROW ${i + 1} DESCRIPTION:`, r.description);
+      console.log(`ROW ${i + 1} ITEM PRICE:`, r.item_price);
+    });
+  }
+
+  return rows;
 }
+
 
 // One option per product and TLZ invoice; fully reversed entries are hidden.
 function netRows(rows) {
@@ -193,12 +223,20 @@ async function generateReport(from, to) {
 // Return the ids that Zoho Books accepted. Nothing is sent until this is wired in.
 async function pushBills(ids) { return []; }
 
+function fillVendors() {
+  const names = [...new Set(invoices.map(vendorOf))].sort((a, b) => a.localeCompare(b));
+  const current = $("vendor").value;
+  $("vendor").innerHTML = `<option value="">All vendors</option>` + names.map(n => `<option>${esc(n)}</option>`).join("");
+  $("vendor").value = names.includes(current) ? current : "";
+}
+
 async function load() {
   try {
     const cfg = { api_name: CONFIG.api, workspace_name: CONFIG.workspace, http_method: "GET" };
     if (CONFIG.publicKey) cfg.public_key = CONFIG.publicKey;
     invoices = parse(await ZOHO.CREATOR.DATA.invokeCustomApi(cfg));
     invoices.sort((a, b) => String(b.invoice_date).localeCompare(String(a.invoice_date)));
+    fillVendors();
     render();
   } catch (e) {
     console.error(e);
@@ -210,7 +248,7 @@ async function load() {
 async function ensureTlz(r) {
   const key = r.account_control_no;
   if (!key || tlzRows.has(key)) return;
-  try { tlzRows.set(key, await fetchTlzProducts(key)); } catch (e) { console.error(e); }
+  try { tlzRows.set(key, await fetchTlzProducts(key, r.jurisdiction)); } catch (e) { console.error(e); }
 }
 
 // Billed (all lines sharing a TLZ row) minus accrued. Null when it can't be checked.
@@ -234,15 +272,18 @@ function amountCheck(r, p) {
 
 function notes(r, p) {
   const check = amountCheck(r, p);
-  return (check ? `<small class="${check.bad ? "warn" : ""}">${check.bad ? "⚠" : "✓"} ${esc(check.text)}</small>` : "") +
+
+  return (check
+    ? `<small class="${check.bad ? "warn" : ""}">${check.bad ? "⚠" : "✓"} ${esc(check.text)}</small>`
+    : "") +
     (p.matched_by
       ? `<small>Changed by ${esc(p.matched_by)} · ${esc(when(p.matched_on))}</small>`
-      : !isOpen(p) ? `<small>Auto-matched</small>` : "");
+      : "");
 }
 
 async function exportExceptions() {
   const rows = inRange();
-  const out = [["Company", "IFZA invoice", "Line", "Amount", "Issue"]];
+  const out = [["Company", "Vendor invoice", "Line", "Amount", "Issue"]];
 
   try {
     stat.show("busy", "Preparing export", "Comparing invoices with TLZ accruals. Please wait.", { progress: 0 });
@@ -315,8 +356,6 @@ function render() {
 
   const inScope = inRange();
   const sum = key => inScope.reduce((t, r) => t + Number(r[key] || 0), 0);
-  const matchedInvoices = inScope.filter(r => openCount(r) === 0).length;
-  const unmatchedInvoices = inScope.length - matchedInvoices;
 
   $("stats").innerHTML =
     `<div>Invoices<b>${inScope.length}</b></div>` +
@@ -340,11 +379,11 @@ function render() {
   $("pushbar").innerHTML = `
     <label class="selall">
       <input type="checkbox" id="selectAll" ${allPicked ? "checked" : ""} ${ready.length ? "" : "disabled"}>
-      Select all showing (${ready.length} can be billed)
+      Select all showing
     </label>
     <span>${selected.size
       ? `<b>${selected.size} selected</b> · ${money(total(invoices.filter(r => selected.has(r.id))))}`
-      : `${matchedInvoices} matched, ${unmatchedInvoices} need matching, ${inScope.filter(isPushed).length} created in Zoho Books`}</span>
+      : ""}</span>
     <button class="btn" data-act="export">Export exceptions</button>
     <button class="btn primary" data-push="selected" ${selected.size ? "" : "disabled"}>
       ${selected.size ? `Create ${selected.size} ${selected.size === 1 ? "bill" : "bills"}` : "Create bills"}
@@ -362,6 +401,7 @@ function render() {
       : "Not approved yet";
 
     const facts = [
+      ["Vendor", esc(vendorOf(r)) + (r.supplier_trn ? " · TRN " + esc(r.supplier_trn) : "")],
       ["Invoice date", esc(nice(r.invoice_date))],
       ["Due date", esc(nice(r.invoice_due_date))],
       ["Matches approved", approved],
@@ -438,17 +478,53 @@ function render() {
   }).join("") || `<p class="empty">No invoices match. Change the dates, search or filter.</p>`;
 }
 
+
+
 function renderOptions() {
   const query = $("productSearch").value.trim().toLowerCase();
-  const found = catalogue.filter(c => `${c.product} ${c.invoice_no}`.toLowerCase().includes(query));
-  const gap = c => Math.abs(new Date(c.date) - toDate(target.invoice.invoice_date)) || 0;
-  found.sort((a, b) => gap(a) - gap(b));
 
-  $("options").innerHTML = found.map(c =>
-    `<button class="btn option" data-pick="${catalogue.indexOf(c)}">${esc(c.product)}
-      <small>${esc(c.invoice_no || "No invoice number")}, ${esc(c.date)}, accrued ${money(Math.abs(Number(String(c.accrued_cost).replace(/,/g, ""))))}${c.fromSearch ? " · from invoice search" : ""}</small>
-    </button>`).join("") || `<p class="empty">No TLZ product found for this account. Use the invoice search below.</p>`;
+  // Keep the existing search filter for account-specific products.
+  const accountProducts = catalogue.filter(c =>
+    !c.fromSearch &&
+    `${c.product} ${c.invoice_no} ${c.description || ""}`.toLowerCase().includes(query)
+  );
+
+  // Display all invoice-search results without applying the account search filter.
+  const invoiceProducts = catalogue.filter(c => c.fromSearch);
+
+  const gap = c =>
+    Math.abs(new Date(c.date) - toDate(target.invoice.invoice_date)) || 0;
+
+  accountProducts.sort((a, b) => gap(a) - gap(b));
+
+  const accountHtml = accountProducts.map(c =>
+    `<button class="btn option" data-pick="${catalogue.indexOf(c)}">
+      ${esc(c.product)}
+      <small>${esc(c.invoice_no || "No invoice number")}, ${esc(c.date)}, accrued ${money(Math.abs(Number(String(c.accrued_cost).replace(/,/g, ""))))}</small>
+    </button>`
+  ).join("");
+
+  const invoiceHtml = invoiceProducts.map(c => {
+    const price = Number(String(c.item_price ?? 0).replace(/,/g, ""));
+
+    return `<button class="btn option" data-pick="${catalogue.indexOf(c)}">
+      ${esc(c.product)}
+      <small>Invoice: ${esc(c.invoice_no || "—")} · Item Price: ${money(price)}</small>
+      <small>${esc(c.description || "No description")}</small>
+    </button>`;
+  }).join("");
+
+  $("options").innerHTML =
+    (accountHtml || `<p class="empty">No account-specific products found.</p>`) +
+    (invoiceHtml
+      ? `<div class="invoice-results">
+          <p class="muted-note">Invoice search results</p>
+          ${invoiceHtml}
+        </div>`
+      : "");
 }
+
+
 
 /* ---- Report ------------------------------------------------------------ */
 function summarizeReport() {
@@ -505,6 +581,16 @@ if (!$("lookupInput")) {
     </div>`);
 }
 
+if (!$("vendor")) {
+  $("period").closest("label").insertAdjacentHTML("afterend",
+    `<label class="field" for="vendor">Vendor <select id="vendor"><option value="">All vendors</option></select></label>`);
+}
+$("vendor").onchange = render;
+$("invoiceFile").multiple = true;
+$("uploadDlg").querySelector("p").textContent =
+  "Upload one or more invoices (up to 10 at a time). The system reads each one and adds it to the list.";
+$("statusText").style.whiteSpace = "pre-line";
+
 $("statusClose").onclick = () => $("statusDlg").close();
 $("statusDlg").oncancel = e => { if (stat.busy) e.preventDefault(); };
 $("period").onchange = applyPeriod;
@@ -519,28 +605,88 @@ $("reportTo").onchange = summarizeReport;
 $("lookupBtn").onclick = async () => {
   const no = $("lookupInput").value.trim();
   const out = $("lookupResults");
-  if (!no) { out.textContent = "Enter an invoice number first."; return; }
+
+  if (!no) {
+    out.textContent = "Enter an invoice number first.";
+    return;
+  }
 
   $("lookupBtn").disabled = true;
   out.textContent = "Searching…";
+
   try {
     const rows = await searchTlzInvoice(no);
-    rows
-      .filter(r => !catalogue.some(c => c.product === r.product && c.invoice_no === r.invoice_no))
-      .forEach(r => catalogue.push({ ...r, fromSearch: true }));
+
+    console.log("1. TOTAL RETURNED:", rows.length);
+
+    rows.forEach((r, i) => {
+      console.log(`2. CHECKING ROW ${i + 1}:`, r);
+
+      if (!r.product) {
+        console.log(`SKIPPED ROW ${i + 1}: Missing product`);
+      }
+
+      if (!r.invoice_no) {
+        console.log(`SKIPPED ROW ${i + 1}: Missing invoice number`);
+      }
+
+      if (!r.product || !r.invoice_no) {
+        console.log(`ROW ${i + 1} FIELD VALUES:`, {
+          product: r.product,
+          invoice_no: r.invoice_no,
+          description: r.description,
+          item_price: r.item_price
+        });
+      }
+    });
+
+    const validRows = rows.filter(r => r.product);
+
+    console.log("3. TOTAL VALID PRODUCTS:", validRows.length);
+
+    const added = validRows.map(r => ({
+      ...r,
+      product: r.product,
+      invoice_no: r.invoice_no || no,
+      description: r.description || "",
+      item_price: r.item_price || 0,
+      fromSearch: true
+    }));
+
+    console.log("4. NEW ROWS TO ADD:", added);
+
+    catalogue = catalogue.filter(c => !c.fromSearch);
+    catalogue.push(...added);
+
+    console.log(
+      "5. TOTAL INVOICE SEARCH PRODUCTS IN CATALOGUE:",
+      catalogue.filter(c => c.fromSearch).length
+    );
+
     renderOptions();
-    out.textContent = rows.length
-      ? `${rows.length} product(s) found on ${no}. They’ve been added to the list above.`
-      : `No products found for ${no}. Check the number and try again.`;
+
+    console.log(
+      "6. RENDERED INVOICE PRODUCTS:",
+      document.querySelectorAll("#options .invoice-results .option").length
+    );
+
+    out.textContent = `${added.length} product(s) added from ${no}.`;
+
   } catch (e) {
-    console.error(e);
-    const msg = String(e.message || e.description || e.responseText || "");
+    console.error("INVOICE SEARCH ERROR:", e);
+
+    const msg = String(
+      e.message || e.description || e.responseText || ""
+    );
+
     out.textContent = /exist|draft|disabled/i.test(msg)
       ? "Invoice search isn’t available yet."
       : "Search failed. " + friendly(msg || "Please try again.");
   }
+
   $("lookupBtn").disabled = false;
 };
+
 $("lookupInput").onkeydown = e => { if (e.key === "Enter") $("lookupBtn").click(); };
 
 $("confirmBill").onclick = async () => {
@@ -593,36 +739,46 @@ $("addInvoiceBtn").onclick = () => {
   $("uploadDlg").showModal();
 };
 
+const MAX_BATCH = 10;
+
 $("confirmUpload").onclick = async () => {
-  const file = $("invoiceFile").files[0];
-  if (!file) { $("uploadStatus").textContent = "Choose the invoice file first."; return; }
-  if (file.size > 50 * 1024 * 1024) { $("uploadStatus").textContent = "The file is over 50 MB."; return; }
+  const files = [...$("invoiceFile").files];
+  const msg = $("uploadStatus");
+  if (!files.length) { msg.textContent = "Choose at least one invoice file first."; return; }
+  if (files.length > MAX_BATCH) { msg.textContent = `Choose up to ${MAX_BATCH} files at a time.`; return; }
+  const tooBig = files.find(f => f.size > 50 * 1024 * 1024);
+  if (tooBig) { msg.textContent = `${tooBig.name} is over 50 MB.`; return; }
 
-  const steps = ["Uploading the file", "Reading the invoice data", "Adding it to the list"];
   $("uploadDlg").close();
-  stat.show("busy", "Uploading invoice", "Please keep this window open.", { steps, at: 0 });
+  const added = [], failed = [];
 
-  let id;
-  try {
-    id = await addInvoice(file);
-  } catch (e) {
-    console.error(e);
-    stat.show("fail", "Upload failed", e.message || JSON.stringify(e));
-    return;
+  for (const [n, file] of files.entries()) {
+    const label = `Invoice ${n + 1} of ${files.length}: ${file.name}`;
+    const progress = Math.round((n / files.length) * 100);
+
+    stat.show("busy", "Adding invoices", `${label}\nUploading…`, { progress });
+    let id;
+    try {
+      id = await addInvoice(file);
+    } catch (e) {
+      console.error(e);
+      failed.push(`${file.name}: the upload failed`);
+      continue;
+    }
+
+    stat.show("busy", "Adding invoices", `${label}\nReading the invoice (up to a minute)…`, { progress });
+    const error = await invoiceAction(CONFIG.processApi, id, "processed");
+    if (error) failed.push(`${file.name}: uploaded, but not fully read`);
+    else added.push(file.name);
   }
 
-  stat.show("busy", "Reading the invoice", "This can take up to a minute.", { steps, at: 1 });
-  const error = await invoiceAction(CONFIG.processApi, id, "processed");
-
-  stat.show("busy", "Almost done", "Updating the list.", { steps, at: 2 });
+  stat.show("busy", "Adding invoices", "Updating the list…", { progress: 100 });
   await load();
 
-  if (error) {
-    stat.show("fail", "Uploaded, but not fully read",
-      "The file is saved. Refresh in a minute. If the invoice is still empty, delete it and upload again.");
-  } else {
-    stat.show("ok", "Invoice added", `${file.name} was read and added to the list.`, { steps, at: 3 });
-  }
+  const summary = `${added.length} of ${files.length} added.` +
+    (failed.length ? `\n\nNeeds attention:\n${failed.join("\n")}\nOpen these in the list, or delete them and upload again.` : "");
+  stat.show(failed.length ? "fail" : "ok",
+    failed.length ? "Some invoices need attention" : files.length === 1 ? "Invoice added" : "All invoices added", summary);
 };
 
 $("confirmDelete").onclick = async () => {
@@ -727,7 +883,7 @@ document.addEventListener("click", async e => {
 
     const asked = target;
     try {
-      const rows = invoice.account_control_no ? await fetchTlzProducts(invoice.account_control_no) : [];
+      const rows = invoice.account_control_no ? await fetchTlzProducts(invoice.account_control_no, invoice.jurisdiction) : [];
       if (asked !== target) return;
       catalogue = rows;
       renderOptions();
