@@ -19,6 +19,9 @@ const CONFIG = {
 /* ---- State and helpers ------------------------------------------------- */
 const $ = id => document.getElementById(id);
 let invoices = [], catalogue = [], filter = "all", target = null, deleteTarget = null, billQueue = [], visibleReady = [];
+// let lastWarning = /details_missing/.test(text)
+//       ? "Match saved, but its product details (SKU, account, category) weren’t found."
+//       :  "";
 const openRows = new Set(), selected = new Set(), tlzRows = new Map();
 
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -165,25 +168,32 @@ async function searchTlzInvoice(invoiceNo) {
 
 // One option per product and TLZ invoice; fully reversed entries are hidden.
 function netRows(rows) {
-  const groups = new Map();
-  rows.forEach(r => {
-    const key = `${r.product}|${r.invoice_no}`;
-    const g = groups.get(key) || { ...r, accrued_cost: 0, count: 0 };
-    g.accrued_cost += Number(String(r.accrued_cost).replace(/,/g, "")) || 0;
-    g.count++;
-    groups.set(key, g);
-  });
-  return [...groups.values()].filter(g => g.count === 1 || Math.abs(g.accrued_cost) >= 0.005);
+  return rows;
 }
 
 // Returns "" when saved, otherwise the reason it failed. Empty values remove a match.
 async function saveMatch(invoiceId, lineIndex, product) {
   const line = invoices.find(r => r.id === invoiceId)?.products?.[lineIndex];
   if (!line?.id) return "get_ifza_invoices isn’t returning the line ID. Update that function, then refresh.";
+
   try {
     const res = await call(CONFIG.saveApi, "POST", { payload: {
-      invoice_id: invoiceId, line_id: line.id, product: product.product, tlz_invoice: product.invoice_no } });
+      invoice_id: invoiceId,
+      line_id: line.id,
+      product: product.product,
+      tlz_invoice: product.invoice_no,
+      source: product.fromSearch ? "invoice_search" : "catalogue",
+      sku: product.sku || "",
+      account: product.account || "",
+      category: product.product_category || "",
+      department: product.department || "",
+      exemption: product.tax_category || ""
+    } });
+
     const text = typeof res === "string" ? res : JSON.stringify(res);
+    lastWarning = /details_missing/.test(text)
+      ? "Match saved, but its product details (SKU, account, category) weren’t found."
+      : "";
     return /status\W+saved/i.test(text) ? "" : friendly(text);
   } catch (e) {
     console.error(e);
@@ -252,7 +262,13 @@ async function ensureTlz(r) {
 }
 
 // Billed (all lines sharing a TLZ row) minus accrued. Null when it can't be checked.
+
+// Billed (all lines sharing a TLZ row) minus accrued. Null when it can't be checked.
 function amountCheck(r, p) {
+  if (p.match_source === "invoice_search") return null;
+  // Skip variance checks for products matched through TLZ Invoice Search.
+  if (p.match_source === "invoice_search") return null;
+
   const rows = tlzRows.get(r.account_control_no);
   if (!rows || isOpen(p) || p.tlz_product.includes("Letters & NOC")) return null;
 
@@ -269,6 +285,7 @@ function amountCheck(r, p) {
     ? { text: `Reconciled: IFZA billed ${money(billed)} matches TLZ net accrued ${money(accrued)}.` }
     : { bad: true, text: `Variance: IFZA billed ${money(billed)} vs TLZ net accrued ${money(accrued)} (${money(Math.abs(diff))} ${diff > 0 ? "over" : "under"}).` };
 }
+
 
 function notes(r, p) {
   const check = amountCheck(r, p);
@@ -489,7 +506,7 @@ function renderOptions() {
     `${c.product} ${c.invoice_no} ${c.description || ""}`.toLowerCase().includes(query)
   );
 
-  // Display all invoice-search results without applying the account search filter.
+  // Display all invoice-search results, including records without product names.
   const invoiceProducts = catalogue.filter(c => c.fromSearch);
 
   const gap = c =>
@@ -504,15 +521,13 @@ function renderOptions() {
     </button>`
   ).join("");
 
-  const invoiceHtml = invoiceProducts.map(c => {
-    const price = Number(String(c.item_price ?? 0).replace(/,/g, ""));
-
-    return `<button class="btn option" data-pick="${catalogue.indexOf(c)}">
-      ${esc(c.product)}
-      <small>Invoice: ${esc(c.invoice_no || "—")} · Item Price: ${money(price)}</small>
+  const invoiceHtml = invoiceProducts.map(c =>
+    `<button class="btn option" data-pick="${catalogue.indexOf(c)}">
+      ${esc(c.product || c.description || "Unnamed product")}
+      <small>Invoice: ${esc(c.invoice_no || "—")}</small>
       <small>${esc(c.description || "No description")}</small>
-    </button>`;
-  }).join("");
+    </button>`
+  ).join("");
 
   $("options").innerHTML =
     (accountHtml || `<p class="empty">No account-specific products found.</p>`) +
@@ -640,7 +655,7 @@ $("lookupBtn").onclick = async () => {
       }
     });
 
-    const validRows = rows.filter(r => r.product);
+    const validRows = rows.filter(r => r.product || r.description);
 
     console.log("3. TOTAL VALID PRODUCTS:", validRows.length);
 
@@ -914,7 +929,7 @@ document.addEventListener("click", async e => {
 
     $("matchDlg").close();
     render();
-    toast("Match removed");
+    toast(lastWarning || "Match saved");
   } else if (t.dataset.pick !== undefined) {
     const c = catalogue[t.dataset.pick];
     const { invoice, index } = target;
@@ -931,13 +946,19 @@ document.addEventListener("click", async e => {
       const key = invoice.account_control_no;
       tlzRows.set(key, [...(tlzRows.get(key) || []), c]);
     }
-    Object.assign(invoice.products[index], { tlz_product: c.product, tlz_invoice_number: c.invoice_no });
+    Object.assign(invoice.products[index], {
+      tlz_product: c.product,
+      tlz_invoice_number: c.invoice_no,
+      match_source: c.fromSearch ? "invoice_search" : "catalogue"
+    });
     invoice.approved_by = "";
     invoice.approved_on = "";
 
     $("matchDlg").close();
     render();
+    // toast(lastWarning || "Match saved");
     toast("Match saved");
+
   }
 });
 
