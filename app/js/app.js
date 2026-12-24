@@ -2,6 +2,7 @@ const CONFIG = {
   workspace: "tradelicensezone",
   api: "Get_IFZA_Invoices",
   publicKey: "",
+  createBillApi: "create_zb_bill",
   tlzApi: "get_tlz_products",
   tlzPublicKey: "",
   searchApi: "search_tlz_invoice",
@@ -23,6 +24,7 @@ let invoices = [], catalogue = [], filter = "all", target = null, deleteTarget =
 //       ? "Match saved, but its product details (SKU, account, category) weren’t found."
 //       :  "";
 const openRows = new Set(), selected = new Set(), tlzRows = new Map();
+let lastWarning = "";
 
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = v => "AED " + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -79,11 +81,20 @@ function rangeLabel() {
   return from && to ? `${nice(from)} to ${nice(to)}` : from ? `From ${nice(from)}` : to ? `Up to ${nice(to)}` : "All dates";
 }
 
-function toast(msg) {
-  $("toast").textContent = msg;
-  $("toast").hidden = false;
+function toast(msg, type = "info") {
+  const el = $("toast");
+  const icon = { success: "✓", error: "!", warning: "!", info: "i" }[type];
+  el.innerHTML = `<i>${icon}</i><span>${esc(msg)}</span>`;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => $("toast").hidden = true, 3500);
+  clearTimeout(toast.h);
+  el.className = type;
+  el.hidden = false;
+  void el.offsetWidth; // restarts the animation
+  el.classList.add("show");
+  toast.t = setTimeout(() => {
+    el.classList.remove("show");
+    toast.h = setTimeout(() => el.hidden = true, 300);
+  }, type === "success" || type === "info" ? 3500 : 6000);
 }
 
 const stat = {
@@ -206,6 +217,9 @@ async function invoiceAction(api, id, done, extra = {}) {
   try {
     const res = await call(api, "POST", { payload: { invoice_id: id, ...extra } });
     const text = typeof res === "string" ? res : JSON.stringify(res);
+    lastWarning = /zb_sync_failed/.test(text)
+  ? "Approved, but the Zoho Books details couldn’t be updated."
+  : text.match(/warning\W+(Bill created[^"\\]*)/)?.[1] || "";                                                   
     return new RegExp(`status\\W+${done}`).test(text) ? "" : friendly(text);
   } catch (e) {
     console.error(e);
@@ -231,7 +245,28 @@ async function generateReport(from, to) {
 }
 
 // Return the ids that Zoho Books accepted. Nothing is sent until this is wired in.
-async function pushBills(ids) { return []; }
+let billErrors = [], billWarnings = [];
+
+async function pushBills(ids) {
+  const created = [];
+  billErrors = [];
+  billWarnings = [];
+
+  for (const [n, id] of ids.entries()) {
+    const inv = invoices.find(r => r.id === id);
+    stat.show("busy", ids.length === 1 ? "Creating bill…" : "Creating bills…",
+      `${n + 1} of ${ids.length}: ${inv.company_name}\n${inv.invoice_no}`,
+      { progress: Math.round(((n + 0.5) / ids.length) * 100) });
+
+    const error = await invoiceAction(CONFIG.createBillApi, id, "created");
+    if (error) billErrors.push(`${inv.invoice_no}: ${error}`);
+    else {
+      created.push(id);
+      if (lastWarning) billWarnings.push(`${inv.invoice_no}: ${lastWarning}`);
+    }
+  }
+  return created;
+}
 
 function fillVendors() {
   const names = [...new Set(invoices.map(vendorOf))].sort((a, b) => a.localeCompare(b));
@@ -333,10 +368,11 @@ async function exportExceptions() {
 }
 
 /* ---- Bills ------------------------------------------------------------- */
-function openBills(key) {
+async function openBills(key) {
   const rows = key === "selected" ? invoices.filter(r => selected.has(r.id)) : invoices.filter(r => r.id === key);
 
   billQueue = rows.filter(isReady);
+  for (const r of billQueue) await ensureTlz(r)
   const skipped = rows.filter(r => !isPushed(r) && !isReady(r)).length;
   const gaps = billQueue.filter(r => openCount(r));
   const gapLines = gaps.reduce((t, r) => t + openCount(r), 0);
@@ -401,7 +437,7 @@ function render() {
     <span>${selected.size
       ? `<b>${selected.size} selected</b> · ${money(total(invoices.filter(r => selected.has(r.id))))}`
       : ""}</span>
-    <button class="btn" data-act="export">Export exceptions</button>
+    <button class="btn" data-act="export" hidden>Export exceptions</button>
     <button class="btn primary" data-push="selected" ${selected.size ? "" : "disabled"}>
       ${selected.size ? `Create ${selected.size} ${selected.size === 1 ? "bill" : "bills"}` : "Create bills"}
     </button>`;
@@ -705,25 +741,28 @@ $("lookupBtn").onclick = async () => {
 $("lookupInput").onkeydown = e => { if (e.key === "Enter") $("lookupBtn").click(); };
 
 $("confirmBill").onclick = async () => {
-  const label = `Create ${billQueue.length} ${billQueue.length === 1 ? "bill" : "bills"}`;
+  const queue = [...billQueue];
   $("confirmBill").disabled = true;
-  $("confirmBill").textContent = "Creating bills...";
+  $("billDlg").close();
 
-  try {
-    const createdIds = await pushBills(billQueue.map(r => r.id));
-    billQueue.filter(r => createdIds.includes(r.id)).forEach(r => { r.books_bill_id = r.books_bill_id || "created"; });
-    $("billDlg").close();
-    render();
+  const created = await pushBills(queue.map(r => r.id));
+  queue.filter(r => created.includes(r.id)).forEach(r => {
+    r.books_bill_id = r.books_bill_id || "created";
+    selected.delete(r.id);
+  });
+  render();
 
-    toast(createdIds.length === billQueue.length ? `${createdIds.length} bills created successfully`
-      : createdIds.length ? `${createdIds.length} of ${billQueue.length} bills created. Some could not be created.`
-      : "No bills were created. The Zoho Books integration isn’t connected yet.");
-  } catch (e) {
-    console.error(e);
-    $("confirmBill").disabled = false;
-    $("confirmBill").textContent = label;
-    toast("Bill creation failed. Check the Zoho Books connection and try again.");
+  const problems = [...billErrors, ...billWarnings];
+  if (!problems.length) {
+    $("statusDlg").close();
+    stat.busy = false;
+    toast(created.length === 1 ? "Bill created in Zoho Books" : `${created.length} bills created in Zoho Books`, "success");
+    return;
   }
+
+  stat.show("fail",
+    billErrors.length ? `${created.length} of ${queue.length} bills created` : "Bills created with warnings",
+    problems.join("\n"));
 };
 
 $("confirmReport").onclick = async () => {
@@ -870,7 +909,7 @@ document.addEventListener("click", async e => {
       return;
     }
     await load();
-    toast(revoke ? "Approval removed" : "Matches approved");
+    toast(revoke ? "Approval removed" : lastWarning || "Matches approved", lastWarning ? "warning" : "success");
   } else if (t.dataset.push !== undefined) {
     openBills(t.dataset.push);
   } else if (t.dataset.line !== undefined) {
@@ -929,7 +968,7 @@ document.addEventListener("click", async e => {
 
     $("matchDlg").close();
     render();
-    toast(lastWarning || "Match saved");
+    toast("Match removed", "success");
   } else if (t.dataset.pick !== undefined) {
     const c = catalogue[t.dataset.pick];
     const { invoice, index } = target;
@@ -942,10 +981,6 @@ document.addEventListener("click", async e => {
       return;
     }
 
-    if (c.fromSearch) {
-      const key = invoice.account_control_no;
-      tlzRows.set(key, [...(tlzRows.get(key) || []), c]);
-    }
     Object.assign(invoice.products[index], {
       tlz_product: c.product,
       tlz_invoice_number: c.invoice_no,
@@ -956,8 +991,7 @@ document.addEventListener("click", async e => {
 
     $("matchDlg").close();
     render();
-    // toast(lastWarning || "Match saved");
-    toast("Match saved");
+    toast(lastWarning || "Match saved", lastWarning ? "warning" : "success");
 
   }
 });
